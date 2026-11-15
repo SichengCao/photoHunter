@@ -1,0 +1,104 @@
+# M0 实施计划
+
+状态：实施中 · 基线：规划文档 v5（https://claude.ai/artifact/KH9QEJUdGCZQxYKCBtP5c3）
+
+## 完成标准
+
+用户能输入一条真实的拍摄需求，确认地点和拍摄位置，生成一份由 Claude 产出的结构化镜头计划，并能通过应用从数据库取回这份计划。
+
+## 已确认的决定
+
+| #   | 决定      | 内容                                                                                                            |
+| --- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| 1   | 数据库    | 托管 Supabase 开发项目，不用本地 Docker                                                                         |
+| 2   | Task Spec | 版本化 JSONB（不可变）+ Zod 校验；常用查询字段放在 `tasks` 的关系列并建索引                                     |
+| 3   | 表        | `profiles`、`tasks`、`task_spec_versions`、`locations`、`ai_calls`；`assets`、`licenses` 只建最小结构，不写流程 |
+| 4   | 地点      | Google Maps Platform + Places API (New)；用户必须明确确认地点和拍摄位置；区分用户数据与 Google 内容（见下文）   |
+| 5   | 认证      | Supabase Auth（邮箱魔法链接）+ buyer / creator / admin 角色；RLS 从第一天启用并有测试                           |
+| —   | 中英文    | 类型化词典 + `t()`，缺一个翻译即编译失败                                                                        |
+| —   | AI        | 只用 Claude API；所有调用经过 `src/modules/ai/`                                                                 |
+
+## 实施中做出的技术取舍
+
+- **Next.js 16.4 保留默认的 Cache Components。** 页面只做静态外壳，数据由客户端组件调用需要登录的 Route Handler 获取。这样不必在每个页面处理 Suspense 和会话读取的规则，同时保持框架默认配置。
+- **迁移用纯 SQL，运行时用 supabase-js，不用 Drizzle。** RLS、触发器和列级权限用 SQL 写最直接；运行时经 supabase-js 带用户会话访问，RLS 天然生效。若用 Drizzle 直连数据库，会绕过 RLS，需要额外的事务内角色切换。迁移文件放在 `supabase/migrations/`，以后可以直接交给 Supabase CLI。数据库返回的 JSON 在模块边界用 Zod 再校验一次。
+- **坐标暂存为经纬度两列，不启用 PostGIS。** M0 没有空间查询；PostGIS 留到 M4（创作者按距离找任务）再加一个生成列。这样 RLS 测试可以在内嵌的 PGlite 里离线运行。
+- **结构化输出用 `messages.create` + `zodOutputFormat`，而不是 `messages.parse`。** SDK 1.8 的 `parse` 会在检查停止原因之前解析文本，输出被截断时既拿不到停止原因也拿不到 token 用量。现在先看 `stop_reason`，再用同一个 Zod Schema 解析，失败时仍能记录用量。
+- **拍摄位置必须由用户在地图上点选。** 目标地点（Google 结果）和拍摄位置（用户数据）是两个不同的点，所以拍摄位置永远是用户创建的数据，可以长期保存。
+
+## Google 内容的存储规则
+
+依据 [Places API 政策](https://developers.google.com/maps/documentation/places/web-service/policies)（2026-11-15 核对）：
+
+| 数据                                          | 来源   | 存储方式                                                                                                                                              |
+| --------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `place_id`                                    | Google | 可长期保存                                                                                                                                            |
+| 地点名称、地址、坐标、街景元数据              | Google | 只放在 `locations.google_cache`，带 `google_cached_until`（≤ 30 天）；到期由 `public.purge_expired_google_cache()` 清空，需要时用 `place_id` 重新获取 |
+| 地点名称（`label`）、拍摄位置坐标、朝向、备注 | 用户   | 长期保存                                                                                                                                              |
+| 镜头里的机位、朝向、距离                      | Claude | 存在 Task Spec 中，标记为“AI 建议，未经实地核实”                                                                                                      |
+
+界面上，Google 结果只在 Google 地图旁显示；没有地图时（例如候选列表）显示 “Google Maps” 文字署名。
+
+## 清单
+
+**0. 前置（你来做）** — 见 `docs/setup.md`
+
+- [ ] GitHub 私有仓库
+- [ ] Anthropic API key（在 Console 设置月度上限）
+- [ ] Google Cloud 项目 + 计费：Places API (New)、Maps JavaScript API、Street View Static API；浏览器 key 与服务器 key 分开并加限制
+- [ ] Supabase 开发项目；执行迁移
+- [ ] Vercel 账号（部署可在 M0 末尾再做）
+
+**1. 项目初始化**
+
+- [x] git、Next.js 16 + TypeScript strict + npm、ESLint、Prettier
+- [x] 环境变量 Zod 校验；`.env.example`；缺凭据时接口返回 `not_configured`，首页显示各集成的配置状态
+- [x] Vitest；GitHub Actions（类型检查、lint、测试）
+- [ ] Vercel 预览部署（等账号）
+- [ ] Sentry（等 DSN，M0 末尾或 M1）
+
+**2. 数据模型**
+
+- [x] `supabase/migrations/0001_init.sql`：表、枚举、索引、触发器、RLS、列级权限
+- [x] 共享 Zod Schema：`TaskSpec`、`Shot`、`MovementParams`、地点输入
+- [x] RLS 测试（PGlite 离线）：跨用户隔离、角色限制、规格版本不可修改、角色不可自改
+
+**3. 移植 V2 纯逻辑**
+
+- [x] 焦段表、方位、几何计算（真实经纬度版本）、运镜取景计算
+- [x] `FrameDiagram`（起止取景框 + 运镜箭头）、`MovePreview`（运镜动画）
+- [x] V2 颜色、字体、明暗主题令牌
+
+**4. Claude 集成**
+
+- [x] `src/modules/ai/`：`client.beta.messages.parse` + `zodOutputFormat`，开启服务端拒答回退 `fallbacks: "default"`
+- [x] `screenRequest`（Haiku 5.5，合规初筛）、`interpretRequest`、`planShots`（Sonnet 5.5）
+- [x] 处理拒答、截断、超时、结构不合格（重试一次）；每次调用写入 `ai_calls`（模型、提示词版本、token、估算费用、耗时、状态、request id）
+- [x] 实时集成测试 `npm run test:live`（需要 key）
+- [x] 评测脚本 `npm run eval:plan`（10 条样本，需要 key）
+- [ ] 用真实 key 跑通并记录实测成本与耗时
+
+**5. 地点解析**
+
+- [x] Places Text Search（服务端）、候选歧义判断、街景元数据（可选，失败不阻塞）
+- [x] 地图上点选拍摄位置；无 Google key 时可手动输入坐标
+- [ ] 用真实 key 验证 Lucky Apartments 与 5 个 LA 地点
+
+**6. 端到端页面**
+
+- [x] `/new`：需求 → 解析 → 地点确认 → 生成计划
+- [x] `/tasks`、`/tasks/[id]`：从数据库读取并展示计划
+- [x] 中英文切换、加载与错误状态
+
+**7. 收尾**
+
+- [x] README、`docs/setup.md`
+- [ ] 真实凭据下的端到端验收
+
+## 不在 M0
+
+支付、媒体上传、视频验收、创作者端、定价与授权页、Street View 图像叠加（M2）、Trigger.dev、R2。
+
+## 未经验证的数字
+
+规划文档里的 AI 成本（每单约 $0.15–$0.40）和工期都只是估算。M0 的 `ai_calls` 表和评测脚本用来测出实际数值，测完再更新规划。

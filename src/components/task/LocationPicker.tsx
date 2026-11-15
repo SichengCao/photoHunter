@@ -1,0 +1,268 @@
+"use client";
+import dynamic from "next/dynamic";
+import { useState, type FormEvent } from "react";
+import { ApiClientError, api, errorMessage } from "@/lib/api-client";
+import { useI18n } from "@/lib/i18n";
+import { publicEnv } from "@/lib/public-env";
+import type { PlaceCandidate, SearchOutcome } from "@/modules/location/google";
+import { bearingDeg, compass, distanceM, type LatLng } from "@/modules/storyboard/geo";
+
+interface Props {
+  taskId: string;
+  initialQuery: string;
+  initialLabel: string;
+  onConfirmed: () => void | Promise<void>;
+  onCancel?: () => void;
+}
+
+const HEADINGS = [0, 45, 90, 135, 180, 225, 270, 315];
+
+// The map bundle loads only when it is shown.
+const PlaceMapLazy = dynamic(() => import("./PlaceMap").then((m) => m.PlaceMap), { ssr: false });
+
+export function LocationPicker({ taskId, initialQuery, initialLabel, onConfirmed, onCancel }: Props) {
+  const { t } = useI18n();
+  const mapAvailable = Boolean(publicEnv.googleMapsBrowserKey);
+
+  const [query, setQuery] = useState(initialQuery);
+  const [searching, setSearching] = useState(false);
+  const [outcome, setOutcome] = useState<SearchOutcome | null>(null);
+  const [selected, setSelected] = useState<PlaceCandidate | null>(null);
+  const [searchUnavailable, setSearchUnavailable] = useState(false);
+
+  const [shoot, setShoot] = useState<LatLng | null>(null);
+  const [manualLat, setManualLat] = useState("");
+  const [manualLng, setManualLng] = useState("");
+  const [label, setLabel] = useState(initialLabel);
+  const [heading, setHeading] = useState<number | null>(null);
+  const [notes, setNotes] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const manual = searchUnavailable || !mapAvailable;
+  const manualPoint = parseLatLng(manualLat, manualLng);
+  const shootPoint = manual ? manualPoint : shoot;
+  const toTarget =
+    selected && shootPoint
+      ? { m: Math.round(distanceM(shootPoint, selected)), deg: Math.round(bearingDeg(shootPoint, selected)) }
+      : null;
+
+  async function search(e?: FormEvent) {
+    e?.preventDefault();
+    if (query.trim().length < 2) return;
+    setSearching(true);
+    setError(null);
+    try {
+      const res = await api<SearchOutcome>(`/api/location/search?q=${encodeURIComponent(query.trim())}`);
+      setOutcome(res);
+      // A single unambiguous result is preselected; the user still has to place the camera.
+      setSelected(res.kind === "unique" && res.candidates.length === 1 ? res.candidates[0] : null);
+      setShoot(null);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === "not_configured") setSearchUnavailable(true);
+      else setError(errorMessage(err, t));
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function confirm() {
+    if (!shootPoint || !label.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api(`/api/tasks/${taskId}/location`, {
+        method: "PUT",
+        json: {
+          label: label.trim(),
+          shootLat: shootPoint.lat,
+          shootLng: shootPoint.lng,
+          shootHeadingDeg: heading,
+          userNotes: notes.trim() || null,
+          googlePlace: selected
+            ? {
+                placeId: selected.placeId,
+                displayName: selected.displayName,
+                formattedAddress: selected.formattedAddress,
+                lat: selected.lat,
+                lng: selected.lng,
+              }
+            : null,
+        },
+      });
+      await onConfirmed();
+    } catch (err) {
+      setError(errorMessage(err, t));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="row spread">
+        <h2>{t("loc.title")}</h2>
+        {onCancel && (
+          <button type="button" className="btn ghost sm" onClick={onCancel}>
+            ×
+          </button>
+        )}
+      </div>
+      <p className="muted">{t("loc.lead")}</p>
+
+      {!searchUnavailable && (
+        <form className="row" onSubmit={search}>
+          <input
+            className="input"
+            style={{ flex: 1, minWidth: 200 }}
+            placeholder={t("loc.searchPlaceholder")}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <button className="btn" disabled={searching || query.trim().length < 2}>
+            {searching ? t("loc.searching") : t("loc.search")}
+          </button>
+        </form>
+      )}
+
+      {outcome?.kind === "not_found" && <p className="note warn">{t("loc.notFound")}</p>}
+      {outcome?.kind === "ambiguous" && <p className="note warn">{t("loc.ambiguous")}</p>}
+
+      {outcome && outcome.candidates.length > 0 && (
+        <div role="radiogroup" aria-label={t("loc.pick")} style={{ display: "grid", gap: 6 }}>
+          {outcome.candidates.map((c) => (
+            <label key={c.placeId} className="option" data-selected={selected?.placeId === c.placeId}>
+              <input
+                type="radio"
+                name="place"
+                checked={selected?.placeId === c.placeId}
+                onChange={() => {
+                  setSelected(c);
+                  setShoot(null);
+                }}
+              />
+              <span>
+                <strong>{c.displayName}</strong>
+                <br />
+                <span className="faint">{c.formattedAddress}</span>
+              </span>
+            </label>
+          ))}
+          {/* Results are listed outside the map, so they carry Google Maps attribution. */}
+          <span className="attribution">Google Maps</span>
+        </div>
+      )}
+
+      {manual ? (
+        <div className="grid2">
+          <p className="note" style={{ gridColumn: "1 / -1" }}>
+            {t("loc.manualHint")}
+          </p>
+          <label className="field">
+            <span>{t("loc.lat")}</span>
+            <input
+              className="input mono"
+              inputMode="decimal"
+              value={manualLat}
+              onChange={(e) => setManualLat(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>{t("loc.lng")}</span>
+            <input
+              className="input mono"
+              inputMode="decimal"
+              value={manualLng}
+              onChange={(e) => setManualLng(e.target.value)}
+            />
+          </label>
+        </div>
+      ) : (
+        selected && (
+          <div style={{ display: "grid", gap: 8 }}>
+            <div className="row spread">
+              <span className="field">
+                <span>{t("loc.shootPos")}</span>
+              </span>
+              <span className="mono faint">
+                {shoot ? `${shoot.lat.toFixed(6)}, ${shoot.lng.toFixed(6)}` : t("loc.shootPosNotSet")}
+              </span>
+            </div>
+            <p className="faint">{t("loc.shootPosHint")}</p>
+            <PlaceMapLazy key={selected.placeId} center={selected} target={selected} shoot={shoot} onShoot={setShoot} />
+          </div>
+        )
+      )}
+
+      {(selected || manual) && (
+        <>
+          <label className="field">
+            <span>{t("loc.label")}</span>
+            <input className="input" value={label} maxLength={200} onChange={(e) => setLabel(e.target.value)} />
+          </label>
+          <div className="field">
+            <span>{t("loc.heading")}</span>
+            <div className="row">
+              <select
+                className="input"
+                style={{ width: "auto" }}
+                value={heading === null ? "" : String(heading)}
+                onChange={(e) => setHeading(e.target.value === "" ? null : Number(e.target.value))}
+              >
+                <option value="">{t("loc.headingNone")}</option>
+                {HEADINGS.map((h) => (
+                  <option key={h} value={h}>
+                    {compass(h)} · {h}°
+                  </option>
+                ))}
+                {heading !== null && !HEADINGS.includes(heading) && (
+                  <option value={heading}>{`${compass(heading)} · ${heading}°`}</option>
+                )}
+              </select>
+              {toTarget && (
+                <button type="button" className="btn sm" onClick={() => setHeading(toTarget.deg % 360)}>
+                  {t("loc.faceTarget")}
+                </button>
+              )}
+            </div>
+            {toTarget && (
+              <span className="faint">
+                {t("loc.toTarget", { m: toTarget.m, deg: toTarget.deg, dir: compass(toTarget.deg) })}
+              </span>
+            )}
+          </div>
+          <label className="field">
+            <span>{t("loc.notes")}</span>
+            <textarea
+              className="input"
+              style={{ minHeight: 70 }}
+              maxLength={1000}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </label>
+          {error && <p className="note bad">{error}</p>}
+          <div className="row">
+            <button
+              type="button"
+              className="btn primary"
+              disabled={saving || !shootPoint || !label.trim()}
+              onClick={confirm}
+            >
+              {saving ? t("loc.saving") : t("loc.confirm")}
+            </button>
+          </div>
+        </>
+      )}
+      {!selected && !manual && error && <p className="note bad">{error}</p>}
+    </section>
+  );
+}
+
+function parseLatLng(lat: string, lng: string): LatLng | null {
+  const a = Number(lat);
+  const b = Number(lng);
+  if (lat.trim() === "" || lng.trim() === "" || !Number.isFinite(a) || !Number.isFinite(b)) return null;
+  if (a < -90 || a > 90 || b < -180 || b > 180) return null;
+  return { lat: a, lng: b };
+}

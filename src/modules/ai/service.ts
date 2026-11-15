@@ -1,0 +1,145 @@
+import * as z from "zod";
+import { InterpretOutput, PlanOutput, type TaskSpec } from "@/modules/task/spec";
+import type { AiLogger } from "./logger";
+import {
+  INTERPRET_PROMPT_VERSION,
+  INTERPRET_SYSTEM,
+  PLAN_PROMPT_VERSION,
+  PLAN_SYSTEM,
+  SCREEN_PROMPT_VERSION,
+  SCREEN_SYSTEM,
+} from "./prompts";
+import { callStructured } from "./structured";
+import type { StructuredTransport } from "./transport";
+
+export const MODELS = {
+  planner: "claude-sonnet-5-5",
+  screener: "claude-haiku-5-5",
+} as const;
+
+export const SafetyOutput = z.object({
+  verdict: z.enum(["allow", "review", "reject"]),
+  category: z.enum([
+    "none",
+    "private_individual",
+    "privacy_intrusion",
+    "minors",
+    "sensitive_site",
+    "illegal",
+    "private_residence",
+    "special_production",
+    "unclear",
+  ]),
+  reason: z.string().trim().min(1).max(300),
+});
+export type SafetyOutput = z.infer<typeof SafetyOutput>;
+
+export type Lang = "en" | "zh";
+const LANG_NAME: Record<Lang, string> = { en: "English", zh: "Simplified Chinese" };
+
+export interface PlanContext {
+  spec: TaskSpec;
+  lang: Lang;
+  location: {
+    label: string;
+    googleName: string | null;
+    googleAddress: string | null;
+    shootLat: number;
+    shootLng: number;
+    shootHeadingDeg: number | null;
+    userNotes: string | null;
+    /** Deterministic geometry from the shooting position to the target, when both are known. */
+    toTarget: { bearingDeg: number; compass: string; distanceM: number } | null;
+    streetView: "available" | "none" | "unknown";
+  };
+}
+
+export interface AiCallContext {
+  logger: AiLogger;
+  taskId?: string | null;
+}
+
+/** The single internal AI interface. Business code depends on this, not on the SDK. */
+export interface AiService {
+  screenRequest(requestText: string, ctx: AiCallContext): Promise<SafetyOutput>;
+  interpretRequest(requestText: string, lang: Lang, ctx: AiCallContext): Promise<InterpretOutput>;
+  planShots(input: PlanContext, ctx: AiCallContext): Promise<PlanOutput>;
+}
+
+const wrap = (tag: string, body: string) => `<${tag}>\n${body}\n</${tag}>`;
+
+export function createAiService(transport: StructuredTransport, opts: { timeoutMs: number }): AiService {
+  return {
+    screenRequest(requestText, ctx) {
+      return callStructured(
+        {
+          operation: "screen_request",
+          model: MODELS.screener,
+          promptVersion: SCREEN_PROMPT_VERSION,
+          system: SCREEN_SYSTEM,
+          user: wrap("request", requestText),
+          schema: SafetyOutput,
+          maxTokens: 2_000,
+          effort: "low",
+          timeoutMs: opts.timeoutMs,
+          taskId: ctx.taskId,
+        },
+        { transport, logger: ctx.logger },
+      );
+    },
+
+    interpretRequest(requestText, lang, ctx) {
+      return callStructured(
+        {
+          operation: "interpret_request",
+          model: MODELS.planner,
+          promptVersion: INTERPRET_PROMPT_VERSION,
+          system: INTERPRET_SYSTEM,
+          user: `Write human-readable fields in ${LANG_NAME[lang]}.\n\n${wrap("request", requestText)}`,
+          schema: InterpretOutput,
+          maxTokens: 16_000,
+          effort: "medium",
+          timeoutMs: opts.timeoutMs,
+          taskId: ctx.taskId,
+        },
+        { transport, logger: ctx.logger },
+      );
+    },
+
+    planShots(input, ctx) {
+      const { spec, location: l } = input;
+      const locationLines = [
+        `Buyer's name for the place: ${l.label}`,
+        l.googleName ? `Map result: ${l.googleName}${l.googleAddress ? `, ${l.googleAddress}` : ""}` : null,
+        `Shooting position chosen by the buyer: ${l.shootLat.toFixed(6)}, ${l.shootLng.toFixed(6)}`,
+        l.shootHeadingDeg !== null ? `Buyer's preferred camera facing: ${Math.round(l.shootHeadingDeg)}°` : null,
+        l.toTarget
+          ? `From the shooting position the target is ${Math.round(l.toTarget.distanceM)} m away at bearing ${Math.round(l.toTarget.bearingDeg)}° (${l.toTarget.compass}).`
+          : "Distance and bearing to the target are unknown.",
+        `Street-level imagery near the shooting position: ${l.streetView}.`,
+        l.userNotes ? `Buyer's notes: ${l.userNotes}` : null,
+      ].filter(Boolean);
+
+      const { shots: _s, planNotes: _p, provenance: _v, ...specForPrompt } = spec;
+      return callStructured(
+        {
+          operation: "plan_shots",
+          model: MODELS.planner,
+          promptVersion: PLAN_PROMPT_VERSION,
+          system: PLAN_SYSTEM,
+          user: [
+            `Write human-readable fields in ${LANG_NAME[input.lang]}.`,
+            wrap("task_spec", JSON.stringify(specForPrompt, null, 2)),
+            wrap("location", locationLines.join("\n")),
+          ].join("\n\n"),
+          schema: PlanOutput,
+          maxTokens: 16_000,
+          effort: "medium",
+          timeoutMs: opts.timeoutMs,
+          taskId: ctx.taskId,
+        },
+        { transport, logger: ctx.logger },
+      );
+    },
+  };
+}

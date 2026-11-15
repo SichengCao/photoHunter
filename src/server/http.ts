@@ -1,0 +1,31 @@
+import "server-only";
+import { isAppError } from "@/lib/errors";
+
+export type ApiError = { error: { code: string; message: string; details?: unknown } };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isUuid = (s: string) => UUID.test(s);
+
+/** Runs a handler and turns AppErrors into JSON responses; anything else is a logged 500. */
+export async function respond(fn: () => Promise<unknown>, okStatus = 200): Promise<Response> {
+  try {
+    const body = await fn();
+    return Response.json(body, { status: okStatus });
+  } catch (e) {
+    if (isAppError(e)) {
+      const body: ApiError = { error: { code: e.code, message: e.message, details: e.details } };
+      return Response.json(body, { status: e.status });
+    }
+    console.error("unhandled api error", e);
+    const body: ApiError = { error: { code: "internal", message: "Something went wrong." } };
+    return Response.json(body, { status: 500 });
+  }
+}
+
+export async function readJson(req: Request): Promise<unknown> {
+  try {
+    return await req.json();
+  } catch {
+    return undefined; // the input schema reports it as invalid_input
+  }
+}

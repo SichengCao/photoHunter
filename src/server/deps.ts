@@ -1,0 +1,27 @@
+import "server-only";
+import { requireGoogleServerKey, serverEnv } from "@/env";
+import { requireUser } from "@/lib/supabase/server";
+import { getAiService } from "@/modules/ai";
+import type { AiService } from "@/modules/ai/service";
+import { streetViewMetadata } from "@/modules/location/google";
+import { supabaseAiLogger, supabaseTaskRepo } from "@/modules/task/repo-supabase";
+import type { TaskDeps } from "@/modules/task/service";
+
+// Resolves the Claude client only when a call is made, so reading a task works without an API key.
+const lazyAi: AiService = {
+  screenRequest: (...a) => getAiService().screenRequest(...a),
+  interpretRequest: (...a) => getAiService().interpretRequest(...a),
+  planShots: (...a) => getAiService().planShots(...a),
+};
+
+export async function taskDeps(): Promise<TaskDeps> {
+  const { supabase } = await requireUser();
+  const env = serverEnv();
+  const googleKey = env.GOOGLE_MAPS_SERVER_KEY ? requireGoogleServerKey(env) : null;
+  return {
+    repo: supabaseTaskRepo(supabase),
+    ai: lazyAi,
+    aiLogger: supabaseAiLogger(supabase),
+    streetView: googleKey ? (lat, lng) => streetViewMetadata(lat, lng, { apiKey: googleKey }) : undefined,
+  };
+}
