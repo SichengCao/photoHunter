@@ -2,8 +2,8 @@
 // ai_calls and eval results can be compared across versions.
 
 export const SCREEN_PROMPT_VERSION = "screen-2026-11-15.2";
-export const INTERPRET_PROMPT_VERSION = "interpret-2026-11-15.1";
-export const PLAN_PROMPT_VERSION = "plan-2026-11-15.1";
+export const INTERPRET_PROMPT_VERSION = "interpret-2026-11-16.1";
+export const PLAN_PROMPT_VERSION = "plan-2026-11-16.1";
 
 export const SCREEN_SYSTEM = `You screen shooting requests for LocaShot, a marketplace where buyers commission local creators to film real-world footage at public locations in the United States.
 
@@ -31,7 +31,8 @@ Rules:
 - Use only what the request says or clearly implies. Do not invent facts about the place.
 - locationQuery: the place exactly as the buyer named it, with the city if given, suitable for a map search (for example "Lucky Apartments, Madison, WI"). Never output coordinates. Use null if no place is given.
 - locationIsSpecific: true only for one identifiable place (a named building, business, address or landmark); false for areas ("downtown LA") or generic types ("a coffee shop").
-- When a field is not stated, choose the most likely value and add a short question to "ambiguities" if the choice matters to the buyer. Keep ambiguities to the questions that would change the shoot.
+- Keep the buyer's constraints exactly as broad or as narrow as they stated them. Never narrow a constraint: "during the day" is timeOfDay "daytime", not "midday"; "4K" is resolution "4k" but does not imply a frame rate.
+- When a field is not stated at all, use the neutral value ("any" where it exists) rather than guessing, and add a short question to "ambiguities" only if the choice would change the shoot.
 - deliverable.totalDurationSec is the length of the finished clip. colorProfile is "log" only if the buyer asks for Log or for footage to color grade.
 - mustHave: concrete, checkable requirements taken from the request ("Building entrance clearly visible"), not style adjectives.
 - avoid: things the buyer excludes ("No faces in close-up").
@@ -49,7 +50,9 @@ Rules:
 - Cover everything in the Task Spec. The shot durations should add up to deliverable.totalDurationSec, within about 10%.
 - One camera idea per shot. Use the movement types exactly: static, push (move toward the subject), pull (move away), pan (rotate left or right on the spot), tilt (rotate up or down), walk (travel with the camera), orbit (arc around the subject).
 - movement.direction must match the type: static none; push forward; pull backward; pan left or right; tilt up or down; walk forward, backward, left or right; orbit clockwise or counterclockwise.
-- startFraming and endFraming describe how much of the scene is in frame at the start and end of the shot.
+- startFraming and endFraming describe how much of the scene is in frame at the start and end of the shot, from loosest to tightest: extreme_wide, wide, medium, close, detail. A push must end tighter than it starts (for example wide → medium) and a pull must end looser; a static shot keeps one framing.
+- Keep the Task Spec's constraints as stated. If timeOfDay is "daytime", say daytime, not a narrower slot such as midday.
+- The <camera_checks> are estimates computed from map coordinates, not verified site conditions. If a check reports a CONFLICT or a close distance, say so in planNotes and ask the creator to confirm on site with the buyer. Do not state a different camera position as fact or tell the creator to move to a spot whose accessibility nobody has confirmed.
 - lens: ultra is a 13 mm equivalent, main 26 mm, tele 77 mm. Prefer ultra or main for phones.
 - camera fields are suggestions. You have not seen the site. Describe placement relative to the buyer's shooting position and the target ("from the shooting position, face the entrance"). Use the provided bearing and distance when they exist; otherwise use null rather than guessing numbers.
 - instructions: short imperative steps a smartphone creator can follow for T1 and T2 work.

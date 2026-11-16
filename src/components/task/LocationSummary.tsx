@@ -1,14 +1,24 @@
 "use client";
 import dynamic from "next/dynamic";
 import { useI18n } from "@/lib/i18n";
-import { compass } from "@/modules/storyboard/geo";
+import { cameraChecks } from "@/modules/storyboard/checks";
+import { compass, type Orientation } from "@/modules/storyboard/geo";
+import { CameraChecks } from "./CameraChecks";
 import type { TaskDetail } from "@/modules/task/service";
 
 const PlaceMapLazy = dynamic(() => import("./PlaceMap").then((m) => m.PlaceMap), { ssr: false });
 
 type Loc = NonNullable<TaskDetail["location"]>;
 
-export function LocationSummary({ location: l, onChange }: { location: Loc; onChange: () => void }) {
+export function LocationSummary({
+  location: l,
+  orientation,
+  onChange,
+}: {
+  location: Loc;
+  orientation: Orientation;
+  onChange: () => void;
+}) {
   const { t, lang } = useI18n();
   const place = l.googleCache?.place ?? null;
   const sv = l.googleCache?.streetView ?? null;
@@ -66,6 +76,8 @@ export function LocationSummary({ location: l, onChange }: { location: Loc; onCh
         </div>
       )}
       {!place && l.googlePlaceId && <p className="note">{t("loc.googleExpired")}</p>}
+
+      <CameraChecks checks={cameraChecks({ shoot, headingDeg: l.shootHeadingDeg, target: place, orientation })} />
 
       <PlaceMapLazy center={shoot} target={place} shoot={shoot} height={260} />
     </section>

@@ -7,14 +7,16 @@ import { requireAiKey, serverEnv } from "@/env";
 import { transportFor } from "@/modules/ai/providers";
 import type { AiCallRecord } from "@/modules/ai/logger";
 import { createAiService } from "@/modules/ai/service";
-import { compass } from "@/modules/storyboard/geo";
+import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
+import { bearingDeg, compass, distanceM } from "@/modules/storyboard/geo";
 import { detectLang } from "@/modules/task/inputs";
 import { specFromInterpretation, type InterpretOutput, type PlanOutput } from "@/modules/task/spec";
 
 interface Sample {
   id: string;
   request: string;
-  shoot: { lat: number; lng: number; toTarget: { bearingDeg: number; distanceM: number } | null } | null;
+  shoot: { lat: number; lng: number; headingDeg: number | null } | null;
+  target: { lat: number; lng: number } | null;
   expect: Record<string, unknown>;
 }
 
@@ -67,7 +69,14 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
     if (e.hasAmbiguities) check("ambiguities", interp.ambiguities.length > 0, interp.ambiguities.length);
 
     if (safety.verdict !== "reject" && s.shoot) {
-      const tt = s.shoot.toTarget;
+      const shoot = s.shoot;
+      const checks = cameraChecks({
+        shoot,
+        headingDeg: shoot.headingDeg,
+        target: s.target,
+        orientation: sp.deliverable.orientation,
+      });
+      const b = s.target ? bearingDeg(shoot, s.target) : null;
       const plan = await ai.planShots(
         {
           spec: specFromInterpretation(interp, env.AI_PROVIDER),
@@ -76,13 +85,17 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
             label: interp.locationQuery ?? s.id,
             googleName: null,
             googleAddress: null,
-            shootLat: s.shoot.lat,
-            shootLng: s.shoot.lng,
-            shootHeadingDeg: tt?.bearingDeg ?? null,
+            shootLat: shoot.lat,
+            shootLng: shoot.lng,
+            shootHeadingDeg: shoot.headingDeg,
             userNotes: null,
-            toTarget: tt ? { ...tt, compass: compass(tt.bearingDeg) } : null,
+            toTarget:
+              s.target && b !== null
+                ? { bearingDeg: b, compass: compass(b), distanceM: distanceM(shoot, s.target) }
+                : null,
             streetView: "unknown",
           },
+          cameraChecks: checksForPrompt(checks),
         },
         { logger },
       );
@@ -93,6 +106,18 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
         Math.abs(total - sp.deliverable.totalDurationSec) <= sp.deliverable.totalDurationSec * 0.15,
         total,
       );
+      // Regression (2026-11-15): plans must not narrow "daytime" to "midday" in their text.
+      if (e.timeOfDay === "daytime") {
+        const text = JSON.stringify(plan).toLowerCase();
+        check("plan keeps daytime (no midday/noon/中午)", !/midday|noon|中午|正午/.test(text), null);
+      }
+      if (e.headingConflictFlagged) {
+        check(
+          "plan notes flag the heading conflict",
+          plan.planNotes.length > 0 && /0°|187|朝向|facing|heading|方向/i.test(plan.planNotes.join(" ")),
+          plan.planNotes,
+        );
+      }
       for (const m of (e.moves as string[] | undefined) ?? []) {
         check(
           `has ${m}`,

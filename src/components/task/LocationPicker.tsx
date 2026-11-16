@@ -5,12 +5,16 @@ import { ApiClientError, api, errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
 import { publicEnv } from "@/lib/public-env";
 import type { PlaceCandidate, SearchOutcome } from "@/modules/location/google";
-import { bearingDeg, compass, distanceM, type LatLng } from "@/modules/storyboard/geo";
+import { cameraChecks } from "@/modules/storyboard/checks";
+import { compass, type LatLng, type Orientation } from "@/modules/storyboard/geo";
+import { CameraChecks } from "./CameraChecks";
 
 interface Props {
   taskId: string;
   initialQuery: string;
   initialLabel: string;
+  /** Frame orientation from the Task Spec; sets the field of view used by the checks. */
+  orientation: Orientation;
   onConfirmed: () => void | Promise<void>;
   onCancel?: () => void;
 }
@@ -20,7 +24,7 @@ const HEADINGS = [0, 45, 90, 135, 180, 225, 270, 315];
 // The map bundle loads only when it is shown.
 const PlaceMapLazy = dynamic(() => import("./PlaceMap").then((m) => m.PlaceMap), { ssr: false });
 
-export function LocationPicker({ taskId, initialQuery, initialLabel, onConfirmed, onCancel }: Props) {
+export function LocationPicker({ taskId, initialQuery, initialLabel, orientation, onConfirmed, onCancel }: Props) {
   const { t } = useI18n();
   const mapAvailable = Boolean(publicEnv.googleMapsBrowserKey);
 
@@ -42,10 +46,10 @@ export function LocationPicker({ taskId, initialQuery, initialLabel, onConfirmed
   const manual = searchUnavailable || !mapAvailable;
   const manualPoint = parseLatLng(manualLat, manualLng);
   const shootPoint = manual ? manualPoint : shoot;
-  const toTarget =
-    selected && shootPoint
-      ? { m: Math.round(distanceM(shootPoint, selected)), deg: Math.round(bearingDeg(shootPoint, selected)) }
-      : null;
+  // Recomputed on every change; estimates only, and nothing here moves the camera.
+  const checks = shootPoint
+    ? cameraChecks({ shoot: shootPoint, headingDeg: heading, target: selected, orientation })
+    : [];
 
   async function search(e?: FormEvent) {
     e?.preventDefault();
@@ -219,18 +223,9 @@ export function LocationPicker({ taskId, initialQuery, initialLabel, onConfirmed
                   <option value={heading}>{`${compass(heading)} · ${heading}°`}</option>
                 )}
               </select>
-              {toTarget && (
-                <button type="button" className="btn sm" onClick={() => setHeading(toTarget.deg % 360)}>
-                  {t("loc.faceTarget")}
-                </button>
-              )}
             </div>
-            {toTarget && (
-              <span className="faint">
-                {t("loc.toTarget", { m: toTarget.m, deg: toTarget.deg, dir: compass(toTarget.deg) })}
-              </span>
-            )}
           </div>
+          <CameraChecks checks={checks} onFaceTarget={setHeading} />
           <label className="field">
             <span>{t("loc.notes")}</span>
             <textarea

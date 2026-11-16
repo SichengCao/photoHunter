@@ -55,6 +55,8 @@ export interface PlanContext {
     toTarget: { bearingDeg: number; compass: string; distanceM: number } | null;
     streetView: "available" | "none" | "unknown";
   };
+  /** Deterministic camera checks (estimates), one plain-English line each. */
+  cameraChecks: string[];
 }
 
 export interface AiCallContext {
@@ -140,6 +142,7 @@ export function createAiService(
             `Write human-readable fields in ${LANG_NAME[input.lang]}.`,
             wrap("task_spec", JSON.stringify(specForPrompt, null, 2)),
             wrap("location", locationLines.join("\n")),
+            wrap("camera_checks", input.cameraChecks.length ? input.cameraChecks.join("\n") : "None."),
           ].join("\n\n"),
           schema: PlanOutput,
           maxTokens: 16_000,

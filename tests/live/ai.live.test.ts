@@ -5,8 +5,12 @@ import { requireAiKey, serverEnv } from "@/env";
 import { transportFor } from "@/modules/ai/providers";
 import type { AiCallRecord } from "@/modules/ai/logger";
 import { createAiService } from "@/modules/ai/service";
+import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
 import { InterpretOutput, PlanOutput, specFromInterpretation } from "@/modules/task/spec";
-import { LUCKY_REQUEST } from "../fixtures";
+import { TEMPLATES } from "@/lib/i18n/dict";
+
+// The full Lucky template, which says "recorded during the daytime".
+const LUCKY_REQUEST = TEMPLATES.en.lucky;
 
 // Calls the configured provider's real API (AI_PROVIDER, default openai; costs a few cents).
 // Run with: npm run test:live
@@ -30,6 +34,13 @@ describe.skipIf(!hasKey)(`${env.AI_PROVIDER} structured output (live)`, () => {
       expect(interp.spec.deliverable.orientation).toBe("vertical");
       expect(interp.spec.deliverable.totalDurationSec).toBe(8);
       expect(interp.locationQuery?.toLowerCase()).toContain("lucky");
+      // Regression: "daytime" must not be narrowed to "midday".
+      expect(interp.spec.timeOfDay).toBe("daytime");
+
+      // The buyer's real run: ~11 m from the place point, facing north, away from it.
+      const shoot = { lat: 43.073041, lng: -89.398318 };
+      const target = { lat: 43.0729455, lng: -89.398334 };
+      const checks = cameraChecks({ shoot, headingDeg: 0, target, orientation: "vertical" });
 
       const plan = PlanOutput.parse(
         await ai.planShots(
@@ -40,19 +51,25 @@ describe.skipIf(!hasKey)(`${env.AI_PROVIDER} structured output (live)`, () => {
               label: "Lucky Apartments",
               googleName: null,
               googleAddress: null,
-              shootLat: 43.0719,
-              shootLng: -89.3995,
+              shootLat: shoot.lat,
+              shootLng: shoot.lng,
               shootHeadingDeg: 0,
               userNotes: null,
-              toTarget: { bearingDeg: 0, compass: "N", distanceM: 45 },
-              streetView: "unknown",
+              toTarget: { bearingDeg: 187, compass: "S", distanceM: 11 },
+              streetView: "available",
             },
+            cameraChecks: checksForPrompt(checks),
           },
           { logger },
         ),
       );
       expect(plan.shots.length).toBeGreaterThan(0);
-      expect(plan.shots.some((s) => s.movement.type === "push")).toBe(true);
+      const push = plan.shots.find((s) => s.movement.type === "push");
+      expect(push).toBeDefined();
+      // Regression: a push must end tighter than it starts (enforced by the schema too).
+      expect(push!.movement.endFraming).not.toBe(push!.movement.startFraming);
+      expect(JSON.stringify(plan)).not.toMatch(/midday|noon/i);
+      console.log("planNotes:", plan.planNotes);
     } finally {
       // Measured, not assumed: keep what this run actually cost, even if it failed.
       const dir = path.resolve(import.meta.dirname, "../../eval/results");

@@ -33,6 +33,27 @@ describe("Task Spec schemas", () => {
     expect(MovementParams.safeParse(m).success).toBe(false);
   });
 
+  it.each([
+    ["push", "wide", "wide", false], // the 2026-11-15 Lucky plan: a push that never got tighter
+    ["push", "wide", "medium", true],
+    ["push", "medium", "wide", false],
+    ["pull", "close", "wide", true],
+    ["pull", "wide", "close", false],
+    ["static", "wide", "medium", false],
+    ["static", "wide", "wide", true],
+    ["pan", "medium", "medium", true],
+  ])("framing change for %s %s → %s is valid: %s", (type, startFraming, endFraming, ok) => {
+    const direction = { push: "forward", pull: "backward", static: "none", pan: "left" }[type as string];
+    const m = { type, direction, speed: "slow", startFraming, endFraming };
+    expect(MovementParams.safeParse(m).success).toBe(ok);
+  });
+
+  it("keeps a broad daytime constraint as its own value", () => {
+    const i = interpretFixture();
+    i.spec.timeOfDay = "daytime";
+    expect(InterpretOutput.parse(i).spec.timeOfDay).toBe("daytime");
+  });
+
   it("rejects out-of-range and malformed values", () => {
     const plan = planFixture();
     plan.shots[0].durationSec = 0;

@@ -74,6 +74,7 @@ export function TaskView({ id }: { id: string }) {
           taskId={task.id}
           initialQuery={spec?.locationQuery ?? ""}
           initialLabel={location?.label ?? spec?.locationQuery ?? ""}
+          orientation={spec?.deliverable.orientation ?? "vertical"}
           onConfirmed={async () => {
             setEditingLocation(false);
             await load();
@@ -81,7 +82,11 @@ export function TaskView({ id }: { id: string }) {
           onCancel={location ? () => setEditingLocation(false) : undefined}
         />
       ) : (
-        <LocationSummary location={location} onChange={() => setEditingLocation(true)} />
+        <LocationSummary
+          location={location}
+          orientation={spec?.deliverable.orientation ?? "vertical"}
+          onChange={() => setEditingLocation(true)}
+        />
       )}
 
       {spec && <PlanSection task={task} spec={spec} hasLocation={Boolean(location)} onPlanned={load} />}

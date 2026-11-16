@@ -4,6 +4,7 @@ import type { AiLogger } from "@/modules/ai/logger";
 import { BufferingAiLogger } from "@/modules/ai/logger";
 import type { AiService, PlanContext, SafetyOutput } from "@/modules/ai/service";
 import type { StreetViewResult } from "@/modules/location/google";
+import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
 import { bearingDeg, compass, distanceM } from "@/modules/storyboard/geo";
 import { ConfirmLocationInput, CreateTaskInput, detectLang } from "./inputs";
 import type { AiCallSummary, GoogleCache, LocationRow, TaskRepo, TaskRow } from "./repo";
@@ -143,6 +144,13 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
       })()
     : null;
 
+  const checks = cameraChecks({
+    shoot,
+    headingDeg: loc.shootHeadingDeg,
+    target: cache?.place ?? null,
+    orientation: current.deliverable.orientation,
+  });
+
   const ctx: PlanContext = {
     spec: current,
     lang: task.requestLang,
@@ -157,6 +165,7 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
       toTarget,
       streetView: cache?.streetView.status ?? "unknown",
     },
+    cameraChecks: checksForPrompt(checks),
   };
 
   const plan = await deps.ai.planShots(ctx, { logger: deps.aiLogger, taskId });

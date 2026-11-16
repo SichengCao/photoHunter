@@ -264,6 +264,26 @@ describe("location and planning", () => {
     expect(ai.planInputs[0].location.streetView).toBe("none");
   });
 
+  it("passes the deterministic heading conflict to the planner as an estimate", async () => {
+    const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
+    // The 2026-11-15 run: ~11 m north of the place point, facing north (away from it).
+    await confirmLocation(deps("alice"), taskId, {
+      label: "Lucky",
+      shootLat: 43.073041,
+      shootLng: -89.398318,
+      shootHeadingDeg: 0,
+      googlePlace: { ...LUCKY, lat: 43.0729455, lng: -89.398334 },
+    });
+    const ai = fakeAi();
+    await generatePlan(deps("alice", { ai }), taskId);
+    const checks = ai.planInputs[0].cameraChecks.join("\n");
+    expect(checks).toMatch(/CONFLICT \(estimate\)/);
+    expect(checks).toMatch(/close/);
+    // The stored shooting position is exactly what the buyer chose; nothing was moved.
+    const loc = await deps("alice").repo.getLocation(taskId);
+    expect([loc?.shootLat, loc?.shootLng, loc?.shootHeadingDeg]).toEqual([43.073041, -89.398318, 0]);
+  });
+
   it("ignores Google content after the cache window", async () => {
     const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
     await confirmLocation(deps("alice"), taskId, { ...SHOOT, googlePlace: LUCKY });

@@ -5,9 +5,20 @@ import * as z from "zod";
 export const SPEC_SCHEMA_VERSION = 1;
 
 export const ORIENTATIONS = ["vertical", "horizontal", "square"] as const;
-export const TIMES_OF_DAY = ["any", "morning", "midday", "afternoon", "golden_hour", "blue_hour", "night"] as const;
+// "daytime" keeps a buyer's broad "during the day" instead of narrowing it to a specific slot.
+export const TIMES_OF_DAY = [
+  "any",
+  "daytime",
+  "morning",
+  "midday",
+  "afternoon",
+  "golden_hour",
+  "blue_hour",
+  "night",
+] as const;
 export const EQUIPMENT = ["phone_ok", "gimbal", "pro_camera"] as const;
 export const TIERS = ["T1", "T2", "T3", "T4"] as const;
+/** Ordered from loosest to tightest. */
 export const FRAMINGS = ["extreme_wide", "wide", "medium", "close", "detail"] as const;
 export const LENSES = ["ultra", "main", "tele"] as const;
 export const MOVE_TYPES = ["static", "push", "pull", "pan", "tilt", "walk", "orbit"] as const;
@@ -54,12 +65,31 @@ export const MovementParams = z
       ),
     speed: z.enum(SPEEDS),
     startFraming: z.enum(FRAMINGS),
-    endFraming: z.enum(FRAMINGS),
+    endFraming: z
+      .enum(FRAMINGS)
+      .describe("push must end tighter than it starts, pull looser; static keeps the same framing"),
   })
   .refine((m) => ALLOWED_DIRECTIONS[m.type].includes(m.direction), {
     message: "direction does not match movement type",
     path: ["direction"],
+  })
+  .refine((m) => framingChangeFits(m.type, m.startFraming, m.endFraming), {
+    message: "push must end tighter than it starts, pull looser, static unchanged",
+    path: ["endFraming"],
   });
+
+/** A push that ends at the same framing it started with is not a push. */
+export function framingChangeFits(
+  type: (typeof MOVE_TYPES)[number],
+  start: (typeof FRAMINGS)[number],
+  end: (typeof FRAMINGS)[number],
+): boolean {
+  const delta = FRAMINGS.indexOf(end) - FRAMINGS.indexOf(start);
+  if (type === "push") return delta > 0;
+  if (type === "pull") return delta < 0;
+  if (type === "static") return delta === 0;
+  return true;
+}
 
 export const ShotCamera = z.object({
   placementNote: text(300).describe("Where to stand, in plain words, relative to landmarks"),
