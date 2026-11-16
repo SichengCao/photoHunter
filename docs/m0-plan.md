@@ -4,19 +4,19 @@
 
 ## 完成标准
 
-用户能输入一条真实的拍摄需求，确认地点和拍摄位置，生成一份由 Claude 产出的结构化镜头计划，并能通过应用从数据库取回这份计划。
+用户能输入一条真实的拍摄需求，确认地点和拍摄位置，生成一份由 AI 产出的结构化镜头计划，并能通过应用从数据库取回这份计划。
 
 ## 已确认的决定
 
-| #   | 决定      | 内容                                                                                                            |
-| --- | --------- | --------------------------------------------------------------------------------------------------------------- |
-| 1   | 数据库    | 托管 Supabase 开发项目，不用本地 Docker                                                                         |
-| 2   | Task Spec | 版本化 JSONB（不可变）+ Zod 校验；常用查询字段放在 `tasks` 的关系列并建索引                                     |
-| 3   | 表        | `profiles`、`tasks`、`task_spec_versions`、`locations`、`ai_calls`；`assets`、`licenses` 只建最小结构，不写流程 |
-| 4   | 地点      | Google Maps Platform + Places API (New)；用户必须明确确认地点和拍摄位置；区分用户数据与 Google 内容（见下文）   |
-| 5   | 认证      | Supabase Auth（邮箱魔法链接）+ buyer / creator / admin 角色；RLS 从第一天启用并有测试                           |
-| —   | 中英文    | 类型化词典 + `t()`，缺一个翻译即编译失败                                                                        |
-| —   | AI        | 只用 Claude API；所有调用经过 `src/modules/ai/`                                                                 |
+| #   | 决定      | 内容                                                                                                                                                       |
+| --- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | 数据库    | 托管 Supabase 开发项目，不用本地 Docker                                                                                                                    |
+| 2   | Task Spec | 版本化 JSONB（不可变）+ Zod 校验；常用查询字段放在 `tasks` 的关系列并建索引                                                                                |
+| 3   | 表        | `profiles`、`tasks`、`task_spec_versions`、`locations`、`ai_calls`；`assets`、`licenses` 只建最小结构，不写流程                                            |
+| 4   | 地点      | Google Maps Platform + Places API (New)；用户必须明确确认地点和拍摄位置；区分用户数据与 Google 内容（见下文）                                              |
+| 5   | 认证      | Supabase Auth（邮箱魔法链接）+ buyer / creator / admin 角色；RLS 从第一天启用并有测试                                                                      |
+| —   | 中英文    | 类型化词典 + `t()`，缺一个翻译即编译失败                                                                                                                   |
+| —   | AI        | 2026-11-15 改为 OpenAI（`gpt-6.1-sol` 规划、`gpt-6-luna` 初筛），取代 v5 的“只用 Claude”；所有调用仍经过 `src/modules/ai/`，`AI_PROVIDER=anthropic` 可切回 |
 
 ## 实施中做出的技术取舍
 
@@ -35,7 +35,7 @@
 | `place_id`                                    | Google | 可长期保存                                                                                                                                            |
 | 地点名称、地址、坐标、街景元数据              | Google | 只放在 `locations.google_cache`，带 `google_cached_until`（≤ 30 天）；到期由 `public.purge_expired_google_cache()` 清空，需要时用 `place_id` 重新获取 |
 | 地点名称（`label`）、拍摄位置坐标、朝向、备注 | 用户   | 长期保存                                                                                                                                              |
-| 镜头里的机位、朝向、距离                      | Claude | 存在 Task Spec 中，标记为“AI 建议，未经实地核实”                                                                                                      |
+| 镜头里的机位、朝向、距离                      | AI     | 存在 Task Spec 中，标记为“AI 建议，未经实地核实”                                                                                                      |
 
 界面上，Google 结果只在 Google 地图旁显示；没有地图时（例如候选列表）显示 “Google Maps” 文字署名。
 
@@ -69,14 +69,15 @@
 - [x] `FrameDiagram`（起止取景框 + 运镜箭头）、`MovePreview`（运镜动画）
 - [x] V2 颜色、字体、明暗主题令牌
 
-**4. Claude 集成**
+**4. AI 集成（2026-11-15 起默认 OpenAI）**
 
 - [x] `src/modules/ai/`：`client.beta.messages.parse` + `zodOutputFormat`，开启服务端拒答回退 `fallbacks: "default"`
 - [x] `screenRequest`（Haiku 5.5，合规初筛）、`interpretRequest`、`planShots`（Sonnet 5.5）
 - [x] 处理拒答、截断、超时、结构不合格（重试一次）；每次调用写入 `ai_calls`（模型、提示词版本、token、估算费用、耗时、状态、request id）
 - [x] 实时集成测试 `npm run test:live`（需要 key）
 - [x] 评测脚本 `npm run eval:plan`（10 条样本，需要 key）
-- [ ] 用真实 key 跑通并记录实测成本与耗时
+- [x] OpenAI transport（Responses API + `zodTextFormat`）；离线用真实 SDK 测试
+- [ ] 用真实 key 跑通并记录实测成本与耗时（2026-11-15 尝试：OpenAI 账户余额为 0，返回 429 `insufficient_quota`）
 
 **5. 地点解析**
 

@@ -24,7 +24,7 @@ src/
   components/           UI; storyboard/ holds the frame diagram and movement preview
   lib/                  env, errors, i18n (typed EN/ZH dictionary), Supabase clients
 supabase/migrations/    SQL schema, RLS policies, transactional functions
-tests/                  unit tests, RLS tests (PGlite), live Claude test
+tests/                  unit tests, RLS tests (PGlite), live AI test
 eval/                   sample requests for npm run eval:plan
 ```
 
@@ -34,14 +34,14 @@ eval/                   sample requests for npm run eval:plan
 | -------------------- | ------------------------------------------------------------- |
 | `npm run dev`        | Development server on http://localhost:3000                   |
 | `npm run check`      | Typecheck, lint, unit and RLS tests (offline, no credentials) |
-| `npm run test:live`  | One real Claude run with measured cost and latency            |
+| `npm run test:live`  | One real AI run with measured cost and latency                |
 | `npm run eval:plan`  | The 10-sample eval set through the real pipeline              |
 | `npm run db:migrate` | Apply `supabase/migrations` to `DATABASE_URL`                 |
 
 ## Rules this code keeps
 
-- Claude output is validated against Zod schemas. Camera positions, bearings and distances in a plan are marked as AI suggestions that nobody has verified on site.
+- AI output is validated against Zod schemas. Camera positions, bearings and distances in a plan are marked as AI suggestions that nobody has verified on site.
 - Google Maps content is cached for at most 30 days, and only the place ID is kept longer. The shooting position is user data, because the user places it on the map.
-- Every Claude call is written to `ai_calls` with tokens, estimated cost, latency, status and request ID.
+- Every AI call is written to `ai_calls` with tokens, estimated cost, latency, status and request ID.
 - Row level security is on for every table and tested for cross-user isolation.
 - Secrets live only in `.env.local`, which is git-ignored.
