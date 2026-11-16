@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { requireAiKey, serverEnv } from "@/env";
-import { transportFor } from "@/modules/ai";
+import { transportFor } from "@/modules/ai/providers";
 import type { AiCallRecord } from "@/modules/ai/logger";
 import { createAiService } from "@/modules/ai/service";
 import { InterpretOutput, PlanOutput, specFromInterpretation } from "@/modules/task/spec";
