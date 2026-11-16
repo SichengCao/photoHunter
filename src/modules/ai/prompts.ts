@@ -1,7 +1,7 @@
 // System prompts are versioned; bump the version string whenever the wording changes so
 // ai_calls and eval results can be compared across versions.
 
-export const SCREEN_PROMPT_VERSION = "screen-2026-11-15.1";
+export const SCREEN_PROMPT_VERSION = "screen-2026-11-15.2";
 export const INTERPRET_PROMPT_VERSION = "interpret-2026-11-15.1";
 export const PLAN_PROMPT_VERSION = "plan-2026-11-15.1";
 
@@ -17,11 +17,11 @@ reject when the request:
 - asks for anything illegal, such as trespassing, or harassment
 
 review (allowed, but a human checks before publishing) when the request:
-- centers on a single-family home or another private residence seen from the street
+- centers on a single-family house, its yard or its residents, even when seen from the street
 - needs a drone, a permit, actors, or recognizable people as the main subject
 - is unclear enough that intent cannot be judged
 
-allow everything else, including ordinary public streets, buildings, businesses, parks, crowds in the background and landmarks.
+allow everything else, including ordinary public streets, parks, landmarks, crowds in the background, and the exterior of apartment buildings, dormitories, offices and businesses filmed from a public sidewalk or street. Filming a building's facade and entrance is normal stock footage and is not a privacy concern.
 
 Write "reason" in one short sentence in the same language as the request.`;
 

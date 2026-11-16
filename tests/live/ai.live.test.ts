@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { requireAiKey, serverEnv } from "@/env";
 import { transportFor } from "@/modules/ai";
@@ -52,7 +54,10 @@ describe.skipIf(!hasKey)(`${env.AI_PROVIDER} structured output (live)`, () => {
       expect(plan.shots.length).toBeGreaterThan(0);
       expect(plan.shots.some((s) => s.movement.type === "push")).toBe(true);
     } finally {
-      // Measured, not assumed: print what this run actually cost, even if it failed.
+      // Measured, not assumed: keep what this run actually cost, even if it failed.
+      const dir = path.resolve(import.meta.dirname, "../../eval/results");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `live-${env.AI_PROVIDER}-${Date.now()}.json`), JSON.stringify(records, null, 2));
       console.table(
         records.map((r) => ({
           op: r.operation,
