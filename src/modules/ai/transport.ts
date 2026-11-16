@@ -1,7 +1,12 @@
 // The only file that talks to the Anthropic SDK. Everything above it works with
 // StructuredTransport, so tests can swap in a fake and a future provider only needs
 // another implementation of this interface.
-import Anthropic, { APIConnectionTimeoutError, APIConnectionError, APIError } from "@anthropic-ai/sdk";
+import Anthropic, {
+  APIConnectionTimeoutError,
+  APIConnectionError,
+  APIError,
+  APIUserAbortError,
+} from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type * as z from "zod";
 
@@ -23,7 +28,13 @@ export interface TransportResponse {
   text: string;
   servedModel: string;
   requestId: string | null;
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    reasoningTokens: number | null;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+  };
 }
 
 export type TransportErrorKind = "timeout" | "connection" | "api_error";
@@ -66,7 +77,8 @@ export function anthropicTransport(client: Anthropic): StructuredTransport {
               betas: [FALLBACK_BETA],
               fallbacks: "default",
             },
-            { timeout: req.timeoutMs, maxRetries: 1 },
+            // Retries are handled (and bounded by the overall deadline) in callStructured.
+            { timeout: req.timeoutMs, maxRetries: 0 },
           )
           .withResponse();
 
@@ -79,13 +91,15 @@ export function anthropicTransport(client: Anthropic): StructuredTransport {
           usage: {
             inputTokens: msg.usage.input_tokens ?? 0,
             outputTokens: msg.usage.output_tokens ?? 0,
+            reasoningTokens: null,
             cacheReadTokens: msg.usage.cache_read_input_tokens ?? 0,
             cacheWriteTokens: msg.usage.cache_creation_input_tokens ?? 0,
           },
         };
       } catch (e) {
         // Subclasses first: a timeout is also a connection error, which is also an APIError.
-        if (e instanceof APIConnectionTimeoutError) throw new TransportError("timeout", "Claude request timed out");
+        if (e instanceof APIConnectionTimeoutError || e instanceof APIUserAbortError)
+          throw new TransportError("timeout", "Claude request timed out");
         if (e instanceof APIConnectionError) throw new TransportError("connection", e.message);
         if (e instanceof APIError)
           throw new TransportError("api_error", e.message, e.status ?? null, e.requestID ?? null);

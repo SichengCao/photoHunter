@@ -2,10 +2,13 @@
 import { useState } from "react";
 import { api, errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
-import { compass } from "@/modules/storyboard/geo";
+import { compass, previewOrientation } from "@/modules/storyboard/geo";
 import type { DirectionView } from "@/modules/task/direction";
 import type { TaskRow } from "@/modules/task/repo";
 import type { TaskSpec } from "@/modules/task/spec";
+import { deliverableChecks, type DeliverableCheck } from "@/modules/task/deliverable-checks";
+import { isMandatory } from "@/modules/task/spec";
+import { TECHNICAL_STANDARD, TECHNICAL_STANDARD_VERSION } from "@/modules/task/standards";
 import { ShotCard } from "./ShotCard";
 
 interface Props {
@@ -66,16 +69,19 @@ export function PlanSection({ task, spec, hasLocation, direction, onPlanned }: P
             {t("plan.totalVsTarget", { total: Math.round(total * 10) / 10, target })}
           </p>
           {direction && <DirectionLine d={direction} />}
+          {spec.deliverable.orientation === null && <p className="note warn">{t("plan.orientationPreview")}</p>}
           {spec.shots.map((shot, i) => (
             <ShotCard
               key={shot.id}
               shot={shot}
               index={i}
-              orientation={spec.deliverable.orientation}
+              orientation={previewOrientation(spec.deliverable.orientation)}
               direction={direction}
               stage={shot.stage !== null ? (spec.sequence[shot.stage] ?? null) : null}
             />
           ))}
+          <WholeVideoChecks checks={deliverableChecks(spec)} />
+          <TechnicalStandard />
           {spec.planNotes.length > 0 && (
             <div>
               <span className="eyebrow">{t("plan.notes")}</span>
@@ -114,8 +120,67 @@ function DirectionLine({ d }: { d: DirectionView }) {
             })
           : t("dir.unknown");
   return (
-    <p className={`note ${d.status === "unresolved" ? "warn" : ""}`}>
-      <strong>{t("dir.title")}:</strong> {text}
-    </p>
+    <div className={`note ${d.status === "unresolved" ? "warn" : ""}`} style={{ display: "grid", gap: 4 }}>
+      <span>
+        <strong>{t("dir.title")}:</strong> {text}
+      </span>
+      {d.actionableHeadingDeg !== null && <span className="faint">{t("dir.startNote")}</span>}
+    </div>
+  );
+}
+
+/** The standard that "Platform standard" criteria refer to, disclosed next to the plan. */
+function TechnicalStandard() {
+  const { t, lang } = useI18n();
+  return (
+    <details className="note">
+      <summary>{t("std.title", { v: TECHNICAL_STANDARD_VERSION })}</summary>
+      <p className="faint" style={{ marginTop: 6 }}>
+        {t("std.lead")}
+      </p>
+      <ul>
+        {TECHNICAL_STANDARD.map((s) => (
+          <li key={s.id}>{lang === "zh" ? s.zh : s.en}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** Checks for the whole video, generated from the Task Spec (not written by the AI). */
+function WholeVideoChecks({ checks }: { checks: DeliverableCheck[] }) {
+  const { t } = useI18n();
+  const text = (c: DeliverableCheck) => {
+    switch (c.id) {
+      case "orientation":
+        return t("whole.orientation", { v: t(`orientation.${c.value}`) });
+      case "length":
+        return t("whole.length", { s: c.seconds });
+      case "resolution":
+        return t("whole.resolution", { v: c.value });
+      case "frameRate":
+        return t("whole.frameRate", { v: c.value });
+      case "colorProfile":
+        return t("whole.colorProfile", { v: t(`color.${c.value}`) });
+      case "timeOfDay":
+        return t("whole.timeOfDay", { v: t(`time.${c.value}`) });
+      case "playable":
+        return t("whole.playable");
+      case "clean":
+        return t("whole.clean");
+    }
+  };
+  return (
+    <div>
+      <span className="eyebrow">{t("whole.title")}</span>
+      <ul className="list-plain" style={{ marginTop: 6 }}>
+        {checks.map((c) => (
+          <li key={c.id} className="row" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
+            <span className={`badge ${isMandatory(c.category) ? "warn" : "diag"}`}>{t(`acc.${c.category}`)}</span>
+            <span>{text(c)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

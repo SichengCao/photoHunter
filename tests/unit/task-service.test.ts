@@ -4,7 +4,7 @@ import type { AiCallRecord } from "@/modules/ai/logger";
 import type { AiService, PlanContext } from "@/modules/ai/service";
 import type { LocationRow, SpecVersionRow, TaskRepo, TaskRow } from "@/modules/task/repo";
 import {
-  resolveHeading,
+  resolveLocationIssue,
   confirmLocation,
   createTaskFromRequest,
   generatePlan,
@@ -101,6 +101,12 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
       Object.assign(row, h);
       return row;
     },
+    async confirmNearPlace(taskId, at) {
+      const row = store.locations.find((l) => l.taskId === taskId && l.ownerId === userId);
+      if (!row) throw new AppError("not_found", "Location not found.");
+      row.nearPlaceConfirmedAt = at;
+      return row;
+    },
     listAiCalls: async () => [],
   };
 }
@@ -137,6 +143,7 @@ const rec = (operation: AiCallRecord["operation"], taskId: string | null = null)
   stopReason: "end_turn",
   inputTokens: 1,
   outputTokens: 1,
+  reasoningTokens: null,
   cacheReadTokens: 0,
   cacheWriteTokens: 0,
   estimatedCostUsd: 0,
@@ -214,6 +221,28 @@ describe("createTaskFromRequest", () => {
     ).toBe("safety_rejected");
     expect(store.tasks).toHaveLength(0);
     expect(logged.map((l) => l.taskId)).toEqual([null, null]);
+  });
+
+  it("returns a safety rejection without waiting for a slow interpretation", async () => {
+    let interpretFinished = false;
+    const ai = fakeAi({
+      screenRequest: async () => ({ verdict: "reject", category: "privacy_intrusion", reason: "Films into a window." }),
+      // Never resolves within the test: the 2026-11-16 eval saw this step stall to its deadline.
+      interpretRequest: () =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            interpretFinished = true;
+            resolve(interpretFixture());
+          }, 60_000),
+        ),
+    });
+    const started = Date.now();
+    expect(
+      await codeOf(createTaskFromRequest(deps("alice", { ai }), { requestText: "Film my ex's window at night" })),
+    ).toBe("safety_rejected");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(interpretFinished).toBe(false);
+    expect(store.tasks).toHaveLength(0);
   });
 
   it("keeps a review verdict on the task", async () => {
@@ -378,7 +407,7 @@ describe("shooting direction conflict (2026-11-15 Lucky regression)", () => {
   it("unblocks publishing when the buyer acknowledges, keeping their heading", async () => {
     const { taskId } = await planned();
     const versionsBefore = JSON.stringify(store.specs);
-    await resolveHeading(deps("alice"), taskId, { action: "acknowledge" });
+    await resolveLocationIssue(deps("alice"), taskId, { action: "acknowledge" });
     const detail = await getTaskDetail(deps("alice"), taskId);
     expect(detail.direction).toMatchObject({
       status: "acknowledged",
@@ -392,7 +421,7 @@ describe("shooting direction conflict (2026-11-15 Lucky regression)", () => {
 
   it("unblocks publishing when the buyer chooses to face the place", async () => {
     const { taskId } = await planned();
-    await resolveHeading(deps("alice"), taskId, { action: "face_target" });
+    await resolveLocationIssue(deps("alice"), taskId, { action: "face_target" });
     const detail = await getTaskDetail(deps("alice"), taskId);
     expect(detail.location?.shootHeadingDeg).toBe(187);
     expect(detail.direction).toMatchObject({
@@ -418,9 +447,62 @@ describe("shooting direction conflict (2026-11-15 Lucky regression)", () => {
 
   it("rejects an unknown resolution action and needs a location first", async () => {
     const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
-    expect(await codeOf(resolveHeading(deps("alice"), taskId, { action: "teleport" }))).toBe("invalid_input");
-    expect(await codeOf(resolveHeading(deps("alice"), taskId, { action: "acknowledge" }))).toBe("conflict");
-    expect(await codeOf(resolveHeading(deps("bob"), taskId, { action: "acknowledge" }))).toBe("not_found");
+    expect(await codeOf(resolveLocationIssue(deps("alice"), taskId, { action: "teleport" }))).toBe("invalid_input");
+    expect(await codeOf(resolveLocationIssue(deps("alice"), taskId, { action: "acknowledge" }))).toBe("conflict");
+    expect(await codeOf(resolveLocationIssue(deps("bob"), taskId, { action: "acknowledge" }))).toBe("not_found");
+  });
+});
+
+describe("camera position on the place marker (2026-11-16 UI test)", () => {
+  const ON_MARKER = {
+    label: "Lucky",
+    shootLat: 43.072966,
+    shootLng: -89.398339,
+    shootHeadingDeg: null,
+    googlePlace: { ...LUCKY, lat: 43.0729455, lng: -89.398334 },
+  };
+
+  it("blocks publishing until the buyer moves or confirms the camera, and never moves it", async () => {
+    const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
+    await confirmLocation(deps("alice"), taskId, ON_MARKER);
+    const ai = fakeAi();
+    await generatePlan(deps("alice", { ai }), taskId);
+    // No meaningful bearing to a point 2 m away.
+    expect(ai.planInputs[0].direction.estimatedTargetBearingDeg).toBeNull();
+    expect(ai.planInputs[0].cameraChecks.join()).toMatch(/UNCONFIRMED POSITION/);
+
+    let detail = await getTaskDetail(deps("alice"), taskId);
+    expect(detail.publishBlockers).toEqual(["position_near_place"]);
+    expect([detail.location?.shootLat, detail.location?.shootLng]).toEqual([43.072966, -89.398339]);
+
+    await resolveLocationIssue(deps("alice"), taskId, { action: "confirm_position" });
+    detail = await getTaskDetail(deps("alice"), taskId);
+    expect(detail.publishBlockers).toEqual([]);
+    expect(detail.location?.nearPlaceConfirmedAt).not.toBeNull();
+  });
+
+  it("accepts the confirmation given while confirming the location", async () => {
+    const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
+    await confirmLocation(deps("alice"), taskId, { ...ON_MARKER, confirmNearPlace: true });
+    expect((await getTaskDetail(deps("alice"), taskId)).publishBlockers).toEqual(["no_plan"]);
+  });
+});
+
+describe("unspecified orientation", () => {
+  it("is kept unspecified and must be chosen before publishing", async () => {
+    const ai = fakeAi({
+      interpretRequest: async () => {
+        const i = interpretFixture();
+        i.spec.deliverable.orientation = null;
+        return i;
+      },
+    });
+    const { taskId } = await createTaskFromRequest(deps("alice", { ai }), { requestText: LUCKY_REQUEST });
+    await confirmLocation(deps("alice"), taskId, SHOOT);
+    await generatePlan(deps("alice"), taskId);
+    const detail = await getTaskDetail(deps("alice"), taskId);
+    expect(detail.spec?.deliverable.orientation).toBeNull();
+    expect(detail.publishBlockers).toEqual(["orientation_unspecified"]);
   });
 });
 
@@ -436,7 +518,7 @@ describe("spec version history", () => {
     await confirmLocation(deps("alice"), taskId, SHOOT);
     const { version, spec } = await generatePlan(deps("alice"), taskId);
     expect(version).toBe(2);
-    expect(spec.schemaVersion).toBe(2);
+    expect(spec.schemaVersion).toBe(3);
     expect(JSON.stringify(store.specs[0].spec)).toBe(frozen);
   });
 });

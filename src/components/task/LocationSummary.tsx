@@ -33,11 +33,11 @@ export function LocationSummary({
   const [error, setError] = useState<string | null>(null);
 
   // Only an explicit click resolves the conflict; nothing changes on its own.
-  async function resolve(action: "face_target" | "acknowledge") {
+  async function resolve(action: "face_target" | "acknowledge" | "confirm_position") {
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/tasks/${taskId}/location/heading`, { method: "POST", json: { action } });
+      await api(`/api/tasks/${taskId}/location/resolve`, { method: "POST", json: { action } });
       await onResolved();
     } catch (e) {
       setError(errorMessage(e, t));
@@ -103,6 +103,17 @@ export function LocationSummary({
       {!place && l.googlePlaceId && <p className="note">{t("loc.googleExpired")}</p>}
 
       <CameraChecks checks={cameraChecks({ shoot, headingDeg: l.shootHeadingDeg, target: place, orientation })} />
+
+      {l.nearPlace && !l.nearPlaceConfirmedAt && (
+        <div className="row">
+          <button type="button" className="btn sm primary" disabled={busy} onClick={onChange}>
+            {t("loc.moveCamera")}
+          </button>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => resolve("confirm_position")}>
+            {t("loc.confirmPosition")}
+          </button>
+        </div>
+      )}
 
       {direction?.status === "unresolved" && (
         <div className="note warn" style={{ display: "grid", gap: 8 }}>

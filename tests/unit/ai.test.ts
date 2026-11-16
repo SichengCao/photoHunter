@@ -22,7 +22,7 @@ const ok = (text: string, over: Partial<TransportResponse> = {}): TransportRespo
   text,
   servedModel: "claude-sonnet-5-5",
   requestId: "req_1",
-  usage: { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  usage: { inputTokens: 1000, outputTokens: 500, reasoningTokens: null, cacheReadTokens: 0, cacheWriteTokens: 0 },
   ...over,
 });
 
@@ -48,6 +48,7 @@ function harness(responses: (TransportResponse | Error)[]) {
         maxTokens: 100,
         effort: "low",
         timeoutMs: 1000,
+        deadlineMs: 120_000,
       },
       { transport, logger: { log: async (r) => void records.push(r) }, now: () => 0 },
     );

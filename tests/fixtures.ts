@@ -50,7 +50,7 @@ export const planFixture = (): PlanOutput => ({
       },
       subjects: ["Building facade"],
       instructions: ["Hold the phone vertically and stay still for 3 seconds"],
-      acceptance: [{ text: "Whole facade in frame", required: true }],
+      acceptance: [{ text: "Whole facade in frame", category: "buyer_explicit" }],
     },
     {
       id: "s2",
@@ -68,7 +68,7 @@ export const planFixture = (): PlanOutput => ({
       },
       subjects: ["Entrance"],
       instructions: ["Walk forward slowly with the gimbal"],
-      acceptance: [{ text: "Entrance grows in frame", required: true }],
+      acceptance: [{ text: "Entrance grows in frame", category: "buyer_explicit" }],
     },
     {
       id: "s3",
@@ -82,7 +82,7 @@ export const planFixture = (): PlanOutput => ({
       camera: { placementNote: "Stay at the entrance", distanceToSubjectM: null, heightM: null },
       subjects: ["Street"],
       instructions: ["Rotate left smoothly"],
-      acceptance: [{ text: "Street visible at the end", required: false }],
+      acceptance: [{ text: "Street visible at the end", category: "ai_recommended" }],
     },
   ],
   planNotes: [],

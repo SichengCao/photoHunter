@@ -56,6 +56,8 @@ const LocationDb = z
     google_cached_until: z.string().nullable(),
     heading_conflict: z.enum(["none", "unresolved", "acknowledged"]),
     heading_conflict_resolved_at: z.string().nullable(),
+    near_place: z.boolean(),
+    near_place_confirmed_at: z.string().nullable(),
     confirmed_at: z.string(),
   })
   .transform((r): LocationRow => ({
@@ -71,6 +73,8 @@ const LocationDb = z
     googleCachedUntil: r.google_cached_until,
     headingConflict: r.heading_conflict,
     headingConflictResolvedAt: r.heading_conflict_resolved_at,
+    nearPlace: r.near_place,
+    nearPlaceConfirmedAt: r.near_place_confirmed_at,
     confirmedAt: r.confirmed_at,
   }));
 
@@ -91,7 +95,9 @@ const AiCallDb = z
     model: z.string(),
     served_model: z.string().nullable(),
     input_tokens: z.number().nullable(),
+    cache_read_tokens: z.number().nullable(),
     output_tokens: z.number().nullable(),
+    reasoning_tokens: z.number().nullable(),
     estimated_cost_usd: num.nullable(),
     latency_ms: z.number(),
     created_at: z.string(),
@@ -102,7 +108,9 @@ const AiCallDb = z
     model: r.model,
     servedModel: r.served_model,
     inputTokens: r.input_tokens,
+    cacheReadTokens: r.cache_read_tokens,
     outputTokens: r.output_tokens,
+    reasoningTokens: r.reasoning_tokens,
     estimatedCostUsd: r.estimated_cost_usd,
     latencyMs: r.latency_ms,
     createdAt: r.created_at,
@@ -117,7 +125,7 @@ function fail(e: PostgrestError): never {
 const TASK_COLS =
   "id,buyer_id,status,title,request_text,request_lang,difficulty,orientation,total_duration_sec,current_spec_version,safety_verdict,safety_reason,created_at,updated_at";
 const LOC_COLS =
-  "id,task_id,label,shoot_lat,shoot_lng,shoot_heading_deg,user_notes,google_place_id,google_cache,google_cached_until,heading_conflict,heading_conflict_resolved_at,confirmed_at";
+  "id,task_id,label,shoot_lat,shoot_lng,shoot_heading_deg,user_notes,google_place_id,google_cache,google_cached_until,heading_conflict,heading_conflict_resolved_at,near_place,near_place_confirmed_at,confirmed_at";
 
 export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
   return {
@@ -205,6 +213,8 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
             google_cached_until: l.googleCachedUntil,
             heading_conflict: l.headingConflict,
             heading_conflict_resolved_at: l.headingConflict === "acknowledged" ? new Date().toISOString() : null,
+            near_place: l.nearPlace,
+            near_place_confirmed_at: l.nearPlaceConfirmedAt,
             confirmed_at: new Date().toISOString(),
           },
           { onConflict: "task_id" },
@@ -239,11 +249,25 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
       return LocationDb.parse(data);
     },
 
+    async confirmNearPlace(taskId, at) {
+      const { data, error } = await db
+        .from("locations")
+        .update({ near_place_confirmed_at: at })
+        .eq("task_id", taskId)
+        .select(LOC_COLS)
+        .single();
+      if (error) {
+        if (error.code === "PGRST116") throw new AppError("not_found", "Location not found.");
+        fail(error);
+      }
+      return LocationDb.parse(data);
+    },
+
     async listAiCalls(taskId) {
       const { data, error } = await db
         .from("ai_calls")
         .select(
-          "operation,status,model,served_model,input_tokens,output_tokens,estimated_cost_usd,latency_ms,created_at",
+          "operation,status,model,served_model,input_tokens,cache_read_tokens,output_tokens,reasoning_tokens,estimated_cost_usd,latency_ms,created_at",
         )
         .eq("task_id", taskId)
         .order("created_at", { ascending: true });
@@ -271,6 +295,7 @@ export function supabaseAiLogger(db: SupabaseClient): AiLogger {
         output_tokens: r.outputTokens,
         cache_read_tokens: r.cacheReadTokens,
         cache_write_tokens: r.cacheWriteTokens,
+        reasoning_tokens: r.reasoningTokens,
         estimated_cost_usd: r.estimatedCostUsd,
         latency_ms: Math.round(r.latencyMs),
         request_id: r.requestId,

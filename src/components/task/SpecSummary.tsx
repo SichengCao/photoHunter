@@ -18,13 +18,13 @@ export function SpecSummary({ spec }: { spec: TaskSpec }) {
         <dt>{t("task.duration")}</dt>
         <dd className="mono">{d.totalDurationSec} s</dd>
         <dt>{t("task.orientation")}</dt>
-        <dd>{t(`orientation.${d.orientation}`)}</dd>
+        <dd>{d.orientation ? t(`orientation.${d.orientation}`) : t("unspecified")}</dd>
         <dt>{t("task.resolution")}</dt>
         <dd>{anyOr(d.resolution)}</dd>
         <dt>{t("task.frameRate")}</dt>
         <dd>{anyOr(d.frameRate, " fps")}</dd>
         <dt>{t("task.color")}</dt>
-        <dd>{t(`color.${d.colorProfile}`)}</dd>
+        <dd>{d.colorProfile ? t(`color.${d.colorProfile}`) : t("unspecified")}</dd>
         <dt>{t("task.time")}</dt>
         <dd>{t(`time.${spec.timeOfDay}`)}</dd>
         <dt>{t("task.equipment")}</dt>

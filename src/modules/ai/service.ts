@@ -3,8 +3,10 @@ import type { DirectionView } from "@/modules/task/direction";
 import { InterpretOutput, planSchemaFor, type PlanOutput, type TaskSpec } from "@/modules/task/spec";
 import type { AiLogger } from "./logger";
 import {
+  INTERPRET_BASE,
   INTERPRET_PROMPT_VERSION,
   INTERPRET_SYSTEM,
+  PLAN_BASE,
   PLAN_PROMPT_VERSION,
   PLAN_SYSTEM,
   SCREEN_PROMPT_VERSION,
@@ -37,6 +39,9 @@ export const SafetyOutput = z.object({
   reason: z.string().trim().min(1).max(300),
 });
 export type SafetyOutput = z.infer<typeof SafetyOutput>;
+
+/** Overall budget per call in ms, all attempts included; plan stays under its route's 120 s limit. */
+export const BUDGET = { screen: 20_000, interpret: 60_000, plan: 110_000 } as const;
 
 export type Lang = "en" | "zh";
 const LANG_NAME: Record<Lang, string> = { en: "English", zh: "Simplified Chinese" };
@@ -79,8 +84,12 @@ const wrap = (tag: string, body: string) => `<${tag}>\n${body}\n</${tag}>`;
 
 export function createAiService(
   transport: StructuredTransport,
-  opts: { timeoutMs: number; provider: AiProvider },
+  /** withoutKnowledge: base prompts only; used by the A/B benchmark as the baseline. */
+  opts: { timeoutMs: number; provider: AiProvider; withoutKnowledge?: boolean },
 ): AiService {
+  const interpretSystem = opts.withoutKnowledge ? INTERPRET_BASE : INTERPRET_SYSTEM;
+  const planSystem = opts.withoutKnowledge ? PLAN_BASE : PLAN_SYSTEM;
+  const tag = opts.withoutKnowledge ? "+base" : "";
   const MODELS = PROVIDER_MODELS[opts.provider];
   return {
     provider: opts.provider,
@@ -96,6 +105,7 @@ export function createAiService(
           maxTokens: 4_000,
           effort: "low",
           timeoutMs: opts.timeoutMs,
+          deadlineMs: BUDGET.screen,
           taskId: ctx.taskId,
         },
         { transport, logger: ctx.logger },
@@ -107,13 +117,16 @@ export function createAiService(
         {
           operation: "interpret_request",
           model: MODELS.planner,
-          promptVersion: INTERPRET_PROMPT_VERSION,
-          system: INTERPRET_SYSTEM,
+          promptVersion: INTERPRET_PROMPT_VERSION + tag,
+          system: interpretSystem,
           user: `Write human-readable fields in ${LANG_NAME[lang]}.\n\n${wrap("request", requestText)}`,
           schema: InterpretOutput,
-          maxTokens: 16_000,
+          // A normal answer uses ~500–1,600 tokens including reasoning; hitting the cap means
+          // runaway reasoning, which callStructured retries once at lower effort.
+          maxTokens: 8_000,
           effort: "medium",
           timeoutMs: opts.timeoutMs,
+          deadlineMs: BUDGET.interpret,
           taskId: ctx.taskId,
         },
         { transport, logger: ctx.logger },
@@ -145,8 +158,8 @@ export function createAiService(
         {
           operation: "plan_shots",
           model: MODELS.planner,
-          promptVersion: PLAN_PROMPT_VERSION,
-          system: PLAN_SYSTEM,
+          promptVersion: PLAN_PROMPT_VERSION + tag,
+          system: planSystem,
           user: [
             `Write human-readable fields in ${LANG_NAME[input.lang]}.`,
             wrap("task_spec", JSON.stringify(specForPrompt, null, 2)),
@@ -156,9 +169,10 @@ export function createAiService(
           ].join("\n\n"),
           // The stage rules depend on this spec's requested sequence.
           schema: planSchemaFor(spec.sequence),
-          maxTokens: 16_000,
+          maxTokens: 8_000,
           effort: "medium",
           timeoutMs: opts.timeoutMs,
+          deadlineMs: BUDGET.plan,
           taskId: ctx.taskId,
         },
         { transport, logger: ctx.logger },

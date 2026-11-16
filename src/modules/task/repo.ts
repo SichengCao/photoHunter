@@ -63,6 +63,8 @@ export interface LocationRow {
   googleCachedUntil: string | null;
   headingConflict: HeadingConflict;
   headingConflictResolvedAt: string | null;
+  nearPlace: boolean;
+  nearPlaceConfirmedAt: string | null;
   confirmedAt: string;
 }
 
@@ -76,6 +78,8 @@ export interface LocationWrite {
   googleCache: GoogleCache | null;
   googleCachedUntil: string | null;
   headingConflict: HeadingConflict;
+  nearPlace: boolean;
+  nearPlaceConfirmedAt: string | null;
 }
 
 export interface AiCallSummary {
@@ -83,8 +87,11 @@ export interface AiCallSummary {
   status: string;
   model: string;
   servedModel: string | null;
+  /** Uncached input tokens; total input = inputTokens + cacheReadTokens. */
   inputTokens: number | null;
+  cacheReadTokens: number | null;
   outputTokens: number | null;
+  reasoningTokens: number | null;
   estimatedCostUsd: number | null;
   latencyMs: number;
   createdAt: string;
@@ -122,5 +129,7 @@ export interface TaskRepo {
     taskId: string,
     h: { shootHeadingDeg: number | null; headingConflict: HeadingConflict; headingConflictResolvedAt: string | null },
   ): Promise<LocationRow>;
+  /** Records that the buyer confirmed a shooting position near the place point. */
+  confirmNearPlace(taskId: string, at: string): Promise<LocationRow>;
   listAiCalls(taskId: string): Promise<AiCallSummary[]>;
 }

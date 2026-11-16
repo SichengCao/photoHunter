@@ -21,6 +21,8 @@ const PRICES: Record<string, Price> = {
 };
 
 export interface TokenUsage {
+  /** Informational; reasoning tokens are already included in outputTokens. */
+  reasoningTokens?: number | null;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;

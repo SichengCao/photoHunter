@@ -5,6 +5,11 @@ import type { LENSES } from "@/modules/task/spec";
 export type Lens = (typeof LENSES)[number];
 export type Orientation = "vertical" | "horizontal" | "square";
 
+/** Diagrams need a frame shape; an unspecified orientation previews as horizontal (labelled). */
+export const previewOrientation = (o: Orientation | null): Orientation => o ?? "horizontal";
+/** Checks use the narrower vertical field of view when orientation is unspecified (conservative). */
+export const checkOrientation = (o: Orientation | null): Orientation => o ?? "vertical";
+
 /** Field of view in degrees by lens and frame orientation (smartphone equivalents, from V2). */
 export const LENS_FOV: Record<Lens, { mm: number; vertical: number; horizontal: number }> = {
   ultra: { mm: 13, vertical: 81, horizontal: 108 },

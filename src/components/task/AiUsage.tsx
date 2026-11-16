@@ -32,7 +32,15 @@ export function AiUsage({ calls }: { calls: AiCallSummary[] }) {
                 <td className="mono">{c.servedModel ?? c.model}</td>
                 <td>{c.status}</td>
                 <td className="mono">
-                  {c.inputTokens ?? "—"} / {c.outputTokens ?? "—"}
+                  {c.inputTokens === null ? "—" : c.inputTokens + (c.cacheReadTokens ?? 0)}
+                  {c.cacheReadTokens ? (
+                    <span className="faint"> ({t("ai.cached", { n: c.cacheReadTokens })})</span>
+                  ) : null}
+                  {" / "}
+                  {c.outputTokens ?? "—"}
+                  {c.reasoningTokens ? (
+                    <span className="faint"> ({t("ai.reasoning", { n: c.reasoningTokens })})</span>
+                  ) : null}
                 </td>
                 <td className="mono">{usd(c.estimatedCostUsd)}</td>
                 <td className="mono">{(c.latencyMs / 1000).toFixed(1)}s</td>

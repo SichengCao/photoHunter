@@ -1,8 +1,8 @@
 // The shooting direction is decided here, by code, from the buyer's heading and the
 // estimated target bearing. The AI never sets it, and shot text carries no absolute
 // direction, so there is exactly one actionable heading (or none, while unresolved).
-import { cameraChecks } from "@/modules/storyboard/checks";
-import { bearingDeg, normalizeDeg, type LatLng, type Orientation } from "@/modules/storyboard/geo";
+import { cameraChecks, NEAR_PLACE_M } from "@/modules/storyboard/checks";
+import { bearingDeg, distanceM, normalizeDeg, type LatLng, type Orientation } from "@/modules/storyboard/geo";
 import type { GoogleCache, HeadingConflict, LocationRow, TaskRow } from "./repo";
 import type { ShootingDirection, TaskSpec } from "./spec";
 
@@ -14,6 +14,10 @@ export function hasMajorHeadingConflict(
   orientation: Orientation,
 ): boolean {
   return cameraChecks({ shoot, headingDeg, target, orientation }).some((c) => c.id === "heading" && c.level === "bad");
+}
+
+export function isNearPlace(shoot: LatLng, target: LatLng | null): boolean {
+  return target !== null && distanceM(shoot, target) < NEAR_PLACE_M;
 }
 
 /** Conflict state to store when the buyer confirms a location. */
@@ -33,9 +37,11 @@ export interface DirectionView {
 }
 
 export function shootingDirection(loc: LocationRow, cache: GoogleCache | null): DirectionView {
-  const est = cache?.place
-    ? Math.round(normalizeDeg(bearingDeg({ lat: loc.shootLat, lng: loc.shootLng }, cache.place))) % 360
-    : null;
+  // A bearing to a point a few meters away says nothing about where the subject is.
+  const est =
+    cache?.place && !loc.nearPlace
+      ? Math.round(normalizeDeg(bearingDeg({ lat: loc.shootLat, lng: loc.shootLng }, cache.place))) % 360
+      : null;
   const buyer = loc.shootHeadingDeg;
   const base = { buyerHeadingDeg: buyer, estimatedTargetBearingDeg: est };
 
@@ -59,7 +65,8 @@ export function directionSnapshot(d: DirectionView): ShootingDirection {
   };
 }
 
-export type PublishBlocker = "no_location" | "no_plan" | "heading_unresolved";
+export type PublishBlocker =
+  "no_location" | "no_plan" | "heading_unresolved" | "position_near_place" | "orientation_unspecified";
 
 /**
  * What must be resolved before the task can be published (M1 adds the publish step).
@@ -70,5 +77,8 @@ export function publishBlockers(task: TaskRow, spec: TaskSpec | null, loc: Locat
   if (!loc) out.push("no_location");
   if (!spec || spec.shots.length === 0 || task.status !== "planned") out.push("no_plan");
   if (loc?.headingConflict === "unresolved") out.push("heading_unresolved");
+  if (loc?.nearPlace && !loc.nearPlaceConfirmedAt) out.push("position_near_place");
+  // A creator cannot shoot without knowing the frame orientation; the buyer must choose it.
+  if (spec && spec.deliverable.orientation === null) out.push("orientation_unspecified");
   return out;
 }

@@ -11,6 +11,8 @@ export interface AiCallRecord {
   stopReason: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  /** Part of outputTokens spent on reasoning, when the provider reports it. */
+  reasoningTokens: number | null;
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
   estimatedCostUsd: number | null;

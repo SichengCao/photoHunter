@@ -63,10 +63,13 @@ export function CameraChecks({
             case "target_unknown":
               text = t("check.target_unknown");
               break;
+            case "near_place":
+              text = t("check.near_place", { d: Math.max(1, r(c.distanceM)) });
+              break;
           }
           return (
             <li key={c.id} className={`note ${NOTE[c.level]}`} style={{ display: "grid", gap: 6 }}>
-              <span>{text}</span>
+              <span style={c.id === "near_place" ? { fontWeight: 600 } : undefined}>{text}</span>
               {fixDeg !== null && onFaceTarget && (
                 <button
                   type="button"

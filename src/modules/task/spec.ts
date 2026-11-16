@@ -2,8 +2,8 @@ import * as z from "zod";
 
 // Task Spec is the contract shared by the AI output, the API, the JSONB column and the UI.
 // Stored versions are immutable; bump SPEC_SCHEMA_VERSION on any breaking change.
-export const SPEC_SCHEMA_VERSION = 2;
-// v1 (2026-11-15) is still read for display; stored versions are never rewritten.
+export const SPEC_SCHEMA_VERSION = 3;
+// v1 and v2 are still read for display; stored versions are never rewritten.
 
 export const ORIENTATIONS = ["vertical", "horizontal", "square"] as const;
 // "daytime" keeps a buyer's broad "during the day" instead of narrowing it to a specific slot.
@@ -38,11 +38,21 @@ export const SPEEDS = ["slow", "medium", "fast"] as const;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
+// null = the buyer did not specify it. Unspecified values are kept, never silently defaulted.
 export const Deliverable = z.object({
-  orientation: z.enum(ORIENTATIONS),
+  orientation: z.enum(ORIENTATIONS).nullable().describe("null if the buyer did not state an orientation"),
   totalDurationSec: z.number().min(1).max(300).describe("Total length of the finished clip in seconds"),
   resolution: z.enum(["any", "1080p", "4k"]),
   frameRate: z.enum(["any", "24", "25", "30", "60"]),
+  colorProfile: z
+    .enum(["standard", "log"])
+    .nullable()
+    .describe("log only if the buyer asks for Log or for footage to grade; null if not mentioned"),
+});
+
+/** Legacy deliverable (v1, v2): orientation and color profile were always set. */
+const DeliverableLegacy = Deliverable.extend({
+  orientation: z.enum(ORIENTATIONS),
   colorProfile: z.enum(["standard", "log"]),
 });
 
@@ -119,7 +129,31 @@ export const ShotCamera = z.object({
   heightM: z.number().min(0).max(30).nullable(),
 });
 
-export const Shot = z.object({
+/**
+ * Where an acceptance criterion comes from. Only the first three are mandatory:
+ * - buyer_explicit: restates something the buyer asked for
+ * - buyer_confirmed: a suggestion the buyer explicitly approved (set by the buyer, never by the AI)
+ * - technical_required: restates an item of the published platform technical standard
+ * - ai_recommended: a craft suggestion; always optional
+ * legacy_required only appears when reading v1/v2 specs, which did not record a source.
+ */
+export const ACCEPTANCE_CATEGORIES = [
+  "buyer_explicit",
+  "buyer_confirmed",
+  "technical_required",
+  "ai_recommended",
+  "legacy_required",
+] as const;
+export const AI_ACCEPTANCE_CATEGORIES = ["buyer_explicit", "technical_required", "ai_recommended"] as const;
+export type AcceptanceCategory = (typeof ACCEPTANCE_CATEGORIES)[number];
+export const isMandatory = (c: AcceptanceCategory) => c !== "ai_recommended";
+/** Keeps mandatory checklists short; more than this per shot usually means bundled or invented requirements. */
+export const MAX_MANDATORY_PER_SHOT = 4;
+
+const criterion = <C extends readonly [string, ...string[]]>(categories: C) =>
+  z.object({ text: noAbsoluteDirection(200), category: z.enum(categories) });
+
+const shotFields = {
   id: z
     .string()
     .regex(/^s\d{1,2}$/)
@@ -141,10 +175,25 @@ export const Shot = z.object({
   camera: ShotCamera,
   subjects: z.array(text(80)).max(6),
   instructions: z.array(noAbsoluteDirection(240)).min(1).max(6),
+};
+
+const mandatoryWithinLimit = (acc: { category: string }[]) =>
+  acc.filter((a) => isMandatory(a.category as AcceptanceCategory)).length <= MAX_MANDATORY_PER_SHOT;
+
+/** A shot as the AI may write it: it cannot claim buyer confirmation. */
+export const PlannedShot = z.object({
+  ...shotFields,
   acceptance: z
-    .array(z.object({ text: noAbsoluteDirection(200), required: z.boolean() }))
+    .array(criterion(AI_ACCEPTANCE_CATEGORIES))
     .min(1)
-    .max(6),
+    .max(6)
+    .refine(mandatoryWithinLimit, { message: `at most ${MAX_MANDATORY_PER_SHOT} mandatory criteria per shot` }),
+});
+
+/** A shot as stored (after buyer edits, criteria may be buyer_confirmed). */
+export const Shot = z.object({
+  ...shotFields,
+  acceptance: z.array(criterion(ACCEPTANCE_CATEGORIES)).min(1).max(8),
 });
 
 /** An action the buyer explicitly asked for in order ("first…, then…"). */
@@ -191,12 +240,14 @@ export const InterpretOutput = z.object({
 });
 
 const PlanFields = z.object({
-  shots: z.array(Shot).min(1).max(12),
+  shots: z.array(PlannedShot).min(1).max(12),
   planNotes: z.array(text(240)).max(6),
 });
 
 /** Every requested stage must be carried out, in order, by a shot of the requested movement. */
-export function stageProblems(shots: Shot[], sequence: z.infer<typeof RequestedStage>[]): string[] {
+type StagedShot = Pick<Shot, "id" | "stage" | "movement">;
+
+export function stageProblems(shots: StagedShot[], sequence: z.infer<typeof RequestedStage>[]): string[] {
   const problems: string[] = [];
   if (new Set(shots.map((s) => s.id)).size !== shots.length) problems.push("shot ids must be unique");
   let last = -1;
@@ -251,33 +302,39 @@ export const TaskSpec = TaskSpecCore.extend({
   direction: ShootingDirection.nullable(),
 });
 
-// --- v1, read-only -----------------------------------------------------------------
-const ShotV1 = z.object({
+// --- v1 and v2, read-only -----------------------------------------------------------
+const LegacyCore = { ...CoreFields, deliverable: DeliverableLegacy };
+const legacyCriterion = z.object({ text: z.string(), required: z.boolean() });
+const legacyCamera = z.object({
+  placementNote: z.string(),
+  facingBearingDeg: z.number().nullable().optional(),
+  distanceToSubjectM: z.number().nullable(),
+  heightM: z.number().nullable(),
+});
+const LegacyShot = z.object({
   id: z.string(),
   name: z.string(),
   purpose: z.string(),
+  stage: z.number().nullable().optional(),
+  continuesPrevious: z.boolean().optional(),
   durationSec: z.number(),
   lens: z.enum(LENSES),
   movement: MovementParamsV1,
-  camera: z.object({
-    placementNote: z.string(),
-    facingBearingDeg: z.number().nullable(),
-    distanceToSubjectM: z.number().nullable(),
-    heightM: z.number().nullable(),
-  }),
+  camera: legacyCamera,
   subjects: z.array(z.string()),
   instructions: z.array(z.string()),
-  acceptance: z.array(z.object({ text: z.string(), required: z.boolean() })),
+  acceptance: z.array(legacyCriterion),
 });
-
-const TaskSpecV1 = z.object({
-  ...CoreFields,
-  schemaVersion: z.literal(1),
+const TaskSpecLegacy = z.object({
+  ...LegacyCore,
+  schemaVersion: z.union([z.literal(1), z.literal(2)]),
+  sequence: z.array(RequestedStage).optional(),
   locationQuery: z.string().nullable(),
   ambiguities: z.array(z.string()),
-  shots: z.array(ShotV1),
+  shots: z.array(LegacyShot),
   planNotes: z.array(z.string()),
   provenance: z.object({ generatedBy: z.enum(["openai", "anthropic", "claude"]), cameraParams: z.string() }),
+  direction: ShootingDirection.nullable().optional(),
 });
 
 export type MovementParams = z.infer<typeof MovementParams>;
@@ -290,34 +347,38 @@ export type ShootingDirection = z.infer<typeof ShootingDirection>;
 export type TaskSpec = z.infer<typeof TaskSpec>;
 
 /**
- * Reads any stored spec version into the current shape, in memory only. v1 shots lose their
- * per-shot facing (it could contradict the buyer's heading) and have no requested stages.
- * Returns null when the JSON matches no known version.
+ * Reads any stored spec version into the current shape, in memory only. Older shots lose their
+ * per-shot facing (v1; it could contradict the buyer's heading); their criteria had no recorded
+ * source, so mandatory ones read as legacy_required. Returns null for unknown shapes.
  */
 export function normalizeSpec(raw: unknown): TaskSpec | null {
-  const v2 = TaskSpec.safeParse(raw);
-  if (v2.success) return v2.data;
-  const v1 = TaskSpecV1.safeParse(raw);
-  if (!v1.success) return null;
-  const o = v1.data;
+  const v3 = TaskSpec.safeParse(raw);
+  if (v3.success) return v3.data;
+  const old = TaskSpecLegacy.safeParse(raw);
+  if (!old.success) return null;
+  const o = old.data;
   return {
     ...o,
     schemaVersion: SPEC_SCHEMA_VERSION,
-    sequence: [],
-    direction: null,
+    sequence: o.sequence ?? [],
+    direction: o.direction ?? null,
     provenance: {
       generatedBy: o.provenance.generatedBy === "claude" ? "anthropic" : o.provenance.generatedBy,
       cameraParams: "ai_suggestion_unverified",
     },
     shots: o.shots.map((sh) => ({
       ...sh,
-      stage: null,
-      continuesPrevious: false,
+      stage: sh.stage ?? null,
+      continuesPrevious: sh.continuesPrevious ?? false,
       camera: {
         placementNote: sh.camera.placementNote,
         distanceToSubjectM: sh.camera.distanceToSubjectM,
         heightM: sh.camera.heightM,
       },
+      acceptance: sh.acceptance.map((a) => ({
+        text: a.text,
+        category: a.required ? ("legacy_required" as const) : ("ai_recommended" as const),
+      })),
     })),
   };
 }
@@ -335,6 +396,19 @@ export function specFromInterpretation(out: InterpretOutput, generatedBy: "opena
   };
 }
 
+/** Drops a leading "Required:" / "必需：" the model sometimes adds; the category already says it. */
+export function stripCategoryPrefix(text: string): string {
+  return (
+    text
+      .replace(/^\s*(?:required|mandatory|optional|recommended|必需|必须|必要|可选|建议|加分项)\s*[:：]\s*/i, "")
+      .trim() || text
+  );
+}
+
 export function specWithPlan(prev: TaskSpec, plan: PlanOutput, direction: ShootingDirection | null): TaskSpec {
-  return { ...prev, shots: plan.shots, planNotes: plan.planNotes, direction };
+  const shots = plan.shots.map((s) => ({
+    ...s,
+    acceptance: s.acceptance.map((a) => ({ ...a, text: stripCategoryPrefix(a.text) })),
+  }));
+  return { ...prev, shots, planNotes: plan.planNotes, direction };
 }

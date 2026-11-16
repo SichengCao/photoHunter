@@ -30,7 +30,9 @@ export type CameraCheck =
       ultraCoverageM: number;
       mainCoverageM: number;
     }
-  | { id: "target_unknown"; level: "info"; basis: CheckBasis };
+  | { id: "target_unknown"; level: "info"; basis: CheckBasis }
+  /** The camera sits almost on the place's map point; direction and framing cannot be estimated. */
+  | { id: "near_place"; level: "bad"; basis: CheckBasis; distanceM: number };
 
 export interface CameraCheckInput {
   shoot: LatLng;
@@ -40,6 +42,11 @@ export interface CameraCheckInput {
   orientation: Orientation;
 }
 
+/**
+ * Closer than this to the place's map point, the buyer most likely placed the camera on the
+ * place marker. We do not know the building outline, so we never say the camera is "inside".
+ */
+export const NEAR_PLACE_M = 5;
 /** Closer than this, a large building may not fit even with the ultra-wide lens. */
 export const CLOSE_M = 15;
 /** Farther than this, the subject is likely too small without a long lens. */
@@ -51,6 +58,7 @@ export function cameraChecks({ shoot, headingDeg, target, orientation }: CameraC
   if (!target) return [{ id: "target_unknown", level: "info", basis: "estimate" }];
 
   const d = distanceM(shoot, target);
+  if (d < NEAR_PLACE_M) return [{ id: "near_place", level: "bad", basis: "estimate", distanceM: d }];
   const b = bearingDeg(shoot, target);
   const ultraFov = fovFor("ultra", orientation);
   const mainFov = fovFor("main", orientation);
@@ -109,6 +117,10 @@ export function checksForPrompt(checks: CameraCheck[]): string[] {
         ];
       case "target_unknown":
         return ["The target's coordinates are unknown, so direction and framing could not be estimated."];
+      case "near_place":
+        return [
+          `UNCONFIRMED POSITION (estimate): the shooting position is only about ${Math.round(c.distanceM)} m from the place's map point, which may be the place marker rather than where the camera will stand. Direction and framing cannot be estimated. Do not assume a position; say in planNotes that the buyer must confirm the camera position before publishing.`,
+        ];
     }
   });
 }

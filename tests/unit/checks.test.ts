@@ -69,4 +69,19 @@ describe("camera checks", () => {
     expect(lines.join("\n")).toMatch(/close/);
     expect(lines.join("\n")).not.toMatch(/move to|relocate/i);
   });
+
+  it("warns prominently when the camera sits on the place marker, without claiming it is inside", () => {
+    // The 2026-11-16 UI test: shooting position ~2 m from the place point.
+    const cs = cameraChecks({
+      shoot: { lat: 43.072966, lng: -89.398339 },
+      headingDeg: null,
+      target: LUCKY,
+      orientation: "vertical",
+    });
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ id: "near_place", level: "bad", basis: "estimate" });
+    const prompt = checksForPrompt(cs).join("\n");
+    expect(prompt).toMatch(/UNCONFIRMED POSITION \(estimate\)/);
+    expect(prompt).not.toMatch(/inside/i);
+  });
 });

@@ -5,19 +5,27 @@ import { BufferingAiLogger } from "@/modules/ai/logger";
 import type { AiService, PlanContext, SafetyOutput } from "@/modules/ai/service";
 import type { StreetViewResult } from "@/modules/location/google";
 import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
-import { bearingDeg, compass, distanceM } from "@/modules/storyboard/geo";
+import { bearingDeg, checkOrientation, compass, distanceM } from "@/modules/storyboard/geo";
 import {
   conflictOnConfirm,
   directionSnapshot,
   hasMajorHeadingConflict,
+  isNearPlace,
   publishBlockers,
   shootingDirection,
   type DirectionView,
   type PublishBlocker,
 } from "./direction";
-import { ConfirmLocationInput, CreateTaskInput, ResolveHeadingInput, detectLang } from "./inputs";
+import { ConfirmLocationInput, CreateTaskInput, ResolveLocationInput, detectLang } from "./inputs";
 import type { AiCallSummary, GoogleCache, LocationRow, TaskRepo, TaskRow } from "./repo";
-import { SPEC_SCHEMA_VERSION, TaskSpec, normalizeSpec, specFromInterpretation, specWithPlan } from "./spec";
+import {
+  SPEC_SCHEMA_VERSION,
+  TaskSpec,
+  normalizeSpec,
+  specFromInterpretation,
+  specWithPlan,
+  type InterpretOutput,
+} from "./spec";
 
 export interface TaskDeps {
   repo: TaskRepo;
@@ -55,23 +63,38 @@ export async function createTaskFromRequest(deps: TaskDeps, raw: unknown): Promi
 
   // Calls are logged once the task exists, so their rows carry its id.
   const buffer = new BufferingAiLogger();
-  const [screened, interpreted] = await Promise.allSettled([
-    deps.ai.screenRequest(requestText, { logger: buffer }),
-    deps.ai.interpretRequest(requestText, lang, { logger: buffer }),
-  ]);
+  const screening = deps.ai.screenRequest(requestText, { logger: buffer });
+  const interpreting = deps.ai.interpretRequest(requestText, lang, { logger: buffer });
 
-  if (screened.status === "rejected" || interpreted.status === "rejected") {
+  // The screen answers in a couple of seconds; a rejected request does not wait for the
+  // interpretation (which can be slow on clearly harmful requests). Its log is written when
+  // it lands, best effort.
+  let safety: SafetyOutput;
+  try {
+    safety = await screening;
+  } catch (e) {
+    await Promise.allSettled([interpreting]);
     await buffer.flushTo(deps.aiLogger, null);
-    throw screened.status === "rejected" ? screened.reason : (interpreted as PromiseRejectedResult).reason;
+    throw e;
   }
-
-  const safety = screened.value;
   if (safety.verdict === "reject") {
     await buffer.flushTo(deps.aiLogger, null);
+    void interpreting.then(
+      () => buffer.flushTo(deps.aiLogger, null),
+      () => buffer.flushTo(deps.aiLogger, null),
+    );
     throw new AppError("safety_rejected", safety.reason, { category: safety.category });
   }
 
-  const spec = TaskSpec.parse(specFromInterpretation(interpreted.value, deps.ai.provider));
+  let interpretation: InterpretOutput;
+  try {
+    interpretation = await interpreting;
+  } catch (e) {
+    await buffer.flushTo(deps.aiLogger, null);
+    throw e;
+  }
+
+  const spec = TaskSpec.parse(specFromInterpretation(interpretation, deps.ai.provider));
   const taskId = await deps.repo.createTaskWithSpec({
     title: spec.title,
     requestText,
@@ -107,8 +130,9 @@ export async function confirmLocation(deps: TaskDeps, taskId: string, raw: unkno
     { lat: input.shootLat, lng: input.shootLng },
     input.shootHeadingDeg,
     place,
-    spec?.deliverable.orientation ?? "vertical",
+    checkOrientation(spec?.deliverable.orientation ?? null),
   );
+  const near = isNearPlace({ lat: input.shootLat, lng: input.shootLng }, place);
   const hasGoogleContent = place !== null || streetView.status !== "unknown";
   const googleCache: GoogleCache | null = hasGoogleContent
     ? {
@@ -129,6 +153,8 @@ export async function confirmLocation(deps: TaskDeps, taskId: string, raw: unkno
     googleCache,
     googleCachedUntil: googleCache ? new Date(now.getTime() + GOOGLE_CACHE_TTL_MS).toISOString() : null,
     headingConflict: conflictOnConfirm(major, input.acknowledgeHeadingConflict),
+    nearPlace: near,
+    nearPlaceConfirmedAt: near && input.confirmNearPlace ? now.toISOString() : null,
   });
 
   // A new location makes any existing plan stale; the buyer regenerates it.
@@ -140,13 +166,17 @@ export async function confirmLocation(deps: TaskDeps, taskId: string, raw: unkno
  * Resolves a heading conflict without touching the plan: shots carry no absolute heading,
  * so the stored plan versions stay valid and unchanged.
  */
-export async function resolveHeading(deps: TaskDeps, taskId: string, raw: unknown): Promise<LocationRow> {
-  const { action } = parseInput(ResolveHeadingInput, raw);
+export async function resolveLocationIssue(deps: TaskDeps, taskId: string, raw: unknown): Promise<LocationRow> {
+  const { action } = parseInput(ResolveLocationInput, raw);
   await loadTask(deps, taskId);
   const loc = await deps.repo.getLocation(taskId);
   if (!loc) throw new AppError("conflict", "Confirm the location first.");
   const now = (deps.now ?? (() => new Date()))();
 
+  if (action === "confirm_position") {
+    if (!loc.nearPlace || loc.nearPlaceConfirmedAt) return loc;
+    return deps.repo.confirmNearPlace(taskId, now.toISOString());
+  }
   if (action === "face_target") {
     const est = shootingDirection(loc, liveGoogleCache(loc, now)).estimatedTargetBearingDeg;
     if (est === null)
@@ -194,7 +224,7 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
     shoot,
     headingDeg: loc.shootHeadingDeg,
     target: cache?.place ?? null,
-    orientation: current.deliverable.orientation,
+    orientation: checkOrientation(current.deliverable.orientation),
   });
 
   const direction = shootingDirection(loc, cache);

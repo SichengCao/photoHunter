@@ -1,5 +1,5 @@
 // OpenAI implementation of StructuredTransport (Responses API + Structured Outputs).
-import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError } from "openai";
+import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError } from "openai";
 import { zodTextFormat } from "openai/helpers/zod";
 import { TransportError, type StructuredTransport } from "./transport";
 
@@ -18,7 +18,8 @@ export function openaiTransport(client: OpenAI): StructuredTransport {
               text: { format: zodTextFormat(req.schema, "output") },
               store: false,
             },
-            { timeout: req.timeoutMs, maxRetries: 1 },
+            // Retries are handled (and bounded by the overall deadline) in callStructured.
+            { timeout: req.timeoutMs, maxRetries: 0 },
           )
           .withResponse();
 
@@ -54,12 +55,14 @@ export function openaiTransport(client: OpenAI): StructuredTransport {
           usage: {
             inputTokens: (res.usage?.input_tokens ?? 0) - cached,
             outputTokens: res.usage?.output_tokens ?? 0,
+            reasoningTokens: res.usage?.output_tokens_details?.reasoning_tokens ?? null,
             cacheReadTokens: cached,
             cacheWriteTokens: 0,
           },
         };
       } catch (e) {
-        if (e instanceof APIConnectionTimeoutError) throw new TransportError("timeout", "OpenAI request timed out");
+        if (e instanceof APIConnectionTimeoutError || e instanceof APIUserAbortError)
+          throw new TransportError("timeout", "OpenAI request timed out");
         if (e instanceof APIConnectionError) throw new TransportError("connection", e.message);
         if (e instanceof APIError)
           throw new TransportError("api_error", e.message, e.status ?? null, e.requestID ?? null, e.code ?? null);

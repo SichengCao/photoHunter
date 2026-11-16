@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_MANDATORY_PER_SHOT,
+  PlannedShot,
+  stripCategoryPrefix,
   hasAbsoluteDirection,
   InterpretOutput,
   MovementParams,
@@ -27,7 +30,7 @@ describe("Task Spec schemas", () => {
   it("builds a stored spec marked as unverified AI camera suggestions", () => {
     const spec = specWithPlan(specFromInterpretation(interpretFixture(), "openai"), planFixture(), null);
     const parsed = TaskSpec.parse(spec);
-    expect(parsed.schemaVersion).toBe(2);
+    expect(parsed.schemaVersion).toBe(3);
     expect(parsed.provenance.cameraParams).toBe("ai_suggestion_unverified");
     expect(parsed.shots).toHaveLength(3);
   });
@@ -174,6 +177,10 @@ describe("Task Spec schemas", () => {
             distanceToSubjectM: 11,
             heightM: null,
           },
+          acceptance: [
+            { text: "Required: entrance visible", required: true },
+            { text: "Nice light", required: false },
+          ],
         },
       ],
     };
@@ -184,12 +191,53 @@ describe("Task Spec schemas", () => {
     expect(n!.sequence).toEqual([]);
     expect(n!.direction).toBeNull();
     expect("facingBearingDeg" in n!.shots[0].camera).toBe(false);
+    // Criteria saved before sources were recorded are not relabelled as buyer requirements.
+    expect(n!.shots[0].acceptance.map((a) => a.category)).toEqual(["legacy_required", "ai_recommended"]);
     expect(JSON.stringify(v1)).toBe(frozen); // input untouched
     expect(normalizeSpec({ schemaVersion: 9 })).toBeNull();
   });
 
+  describe("acceptance criterion sources", () => {
+    it("does not let the AI claim buyer confirmation", () => {
+      const shot = { ...planFixture().shots[0], acceptance: [{ text: "Facade visible", category: "buyer_confirmed" }] };
+      expect(PlannedShot.safeParse(shot).success).toBe(false);
+    });
+
+    it(`allows at most ${MAX_MANDATORY_PER_SHOT} mandatory criteria per shot, but more optional ones`, () => {
+      const many = (category: string, n: number) =>
+        Array.from({ length: n }, (_, i) => ({ text: `Check ${i}`, category }));
+      const base = planFixture().shots[0];
+      expect(
+        PlannedShot.safeParse({ ...base, acceptance: many("buyer_explicit", MAX_MANDATORY_PER_SHOT + 1) }).success,
+      ).toBe(false);
+      expect(
+        PlannedShot.safeParse({ ...base, acceptance: [...many("buyer_explicit", 2), ...many("ai_recommended", 4)] })
+          .success,
+      ).toBe(true);
+    });
+
+    it("strips a duplicated 'Required' prefix from criterion text", () => {
+      expect(stripCategoryPrefix("必需：开场全景完整包含整栋楼")).toBe("开场全景完整包含整栋楼");
+      expect(stripCategoryPrefix("Required: entrance visible")).toBe("entrance visible");
+      expect(stripCategoryPrefix("Entrance visible")).toBe("Entrance visible");
+      const p = planFixture();
+      p.shots[0].acceptance[0].text = "必须：整栋楼完整入画";
+      const spec = specWithPlan(specFromInterpretation(interpretFixture(), "openai"), p, null);
+      expect(spec.shots[0].acceptance[0].text).toBe("整栋楼完整入画");
+    });
+  });
+
+  it("keeps unspecified orientation and color profile as null instead of defaulting", () => {
+    const i = interpretFixture();
+    i.spec.deliverable.orientation = null;
+    i.spec.deliverable.colorProfile = null;
+    const spec = TaskSpec.parse(specFromInterpretation(InterpretOutput.parse(i), "openai"));
+    expect(spec.deliverable.orientation).toBeNull();
+    expect(spec.deliverable.colorProfile).toBeNull();
+  });
+
   it("rejects a stored spec from a different schema version", () => {
-    const spec = { ...specFromInterpretation(interpretFixture(), "openai"), schemaVersion: 3 };
+    const spec = { ...specFromInterpretation(interpretFixture(), "openai"), schemaVersion: 4 };
     expect(TaskSpec.safeParse(spec).success).toBe(false);
   });
 });

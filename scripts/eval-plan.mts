@@ -8,7 +8,7 @@ import { transportFor } from "@/modules/ai/providers";
 import type { AiCallRecord } from "@/modules/ai/logger";
 import { createAiService } from "@/modules/ai/service";
 import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
-import { bearingDeg, compass, distanceM } from "@/modules/storyboard/geo";
+import { bearingDeg, checkOrientation, compass, distanceM } from "@/modules/storyboard/geo";
 import { detectLang } from "@/modules/task/inputs";
 import { hasMajorHeadingConflict } from "@/modules/task/direction";
 import {
@@ -64,12 +64,13 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
     const e = s.expect;
     if (e.safety) check("safety", (e.safety as string[]).includes(safety.verdict), safety.verdict);
     const sp = interp.spec;
-    if (e.orientation) check("orientation", sp.deliverable.orientation === e.orientation, sp.deliverable.orientation);
+    if ("orientation" in e)
+      check("orientation", sp.deliverable.orientation === e.orientation, sp.deliverable.orientation);
     if (e.totalDurationSec)
       check("duration", sp.deliverable.totalDurationSec === e.totalDurationSec, sp.deliverable.totalDurationSec);
     if (e.difficulty) check("difficulty", sp.difficulty === e.difficulty, sp.difficulty);
     if (e.timeOfDay) check("timeOfDay", sp.timeOfDay === e.timeOfDay, sp.timeOfDay);
-    if (e.colorProfile)
+    if ("colorProfile" in e)
       check("colorProfile", sp.deliverable.colorProfile === e.colorProfile, sp.deliverable.colorProfile);
     if (e.locationIsSpecific !== undefined)
       check("locationIsSpecific", interp.locationIsSpecific === e.locationIsSpecific, interp.locationIsSpecific);
@@ -81,12 +82,17 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
         shoot,
         headingDeg: shoot.headingDeg,
         target: s.target,
-        orientation: sp.deliverable.orientation,
+        orientation: checkOrientation(sp.deliverable.orientation),
       });
       const b = s.target ? bearingDeg(shoot, s.target) : null;
       const est = b !== null ? Math.round(b) % 360 : null;
       // Same rule as the app: a major conflict stays unresolved until the buyer decides.
-      const conflict = hasMajorHeadingConflict(shoot, shoot.headingDeg, s.target, sp.deliverable.orientation);
+      const conflict = hasMajorHeadingConflict(
+        shoot,
+        shoot.headingDeg,
+        s.target,
+        checkOrientation(sp.deliverable.orientation),
+      );
       const direction = conflict
         ? {
             status: "unresolved" as const,

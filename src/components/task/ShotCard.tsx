@@ -5,7 +5,7 @@ import { MovePreview } from "@/components/storyboard/MovePreview";
 import { useI18n } from "@/lib/i18n";
 import { compass, type Orientation } from "@/modules/storyboard/geo";
 import type { DirectionView } from "@/modules/task/direction";
-import type { RequestedStage, Shot } from "@/modules/task/spec";
+import { isMandatory, type RequestedStage, type Shot } from "@/modules/task/spec";
 
 interface Props {
   shot: Shot;
@@ -130,8 +130,11 @@ export function ShotCard({ shot, index, orientation, direction, stage }: Props) 
             <ul className="list-plain">
               {shot.acceptance.map((a) => (
                 <li key={a.text} className="row" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
-                  <span className={`badge ${a.required ? "warn" : "diag"}`}>
-                    {a.required ? t("plan.required") : t("plan.optional")}
+                  <span
+                    className={`badge ${isMandatory(a.category) ? "warn" : "diag"}`}
+                    title={t(`acc.${a.category}.hint`)}
+                  >
+                    {t(`acc.${a.category}`)}
                   </span>
                   <span>{a.text}</span>
                 </li>

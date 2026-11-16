@@ -41,6 +41,7 @@ export function LocationPicker({ taskId, initialQuery, initialLabel, orientation
   const [heading, setHeading] = useState<number | null>(null);
   const [notes, setNotes] = useState("");
   const [ackConflict, setAckConflict] = useState(false);
+  const [confirmNear, setConfirmNear] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,6 +54,7 @@ export function LocationPicker({ taskId, initialQuery, initialLabel, orientation
     : [];
   // A major conflict can still be saved (as unresolved); ticking the box records it as acknowledged.
   const majorConflict = checks.some((c) => c.id === "heading" && c.level === "bad");
+  const nearPlace = checks.some((c) => c.id === "near_place");
 
   async function search(e?: FormEvent) {
     e?.preventDefault();
@@ -86,6 +88,7 @@ export function LocationPicker({ taskId, initialQuery, initialLabel, orientation
           shootLng: shootPoint.lng,
           shootHeadingDeg: heading,
           acknowledgeHeadingConflict: majorConflict && ackConflict,
+          confirmNearPlace: nearPlace && confirmNear,
           userNotes: notes.trim() || null,
           googlePlace: selected
             ? {
@@ -230,6 +233,12 @@ export function LocationPicker({ taskId, initialQuery, initialLabel, orientation
             </div>
           </div>
           <CameraChecks checks={checks} onFaceTarget={setHeading} />
+          {nearPlace && (
+            <label className="row" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
+              <input type="checkbox" checked={confirmNear} onChange={(e) => setConfirmNear(e.target.checked)} />
+              <span>{t("loc.confirmNearPlace")}</span>
+            </label>
+          )}
           {majorConflict && (
             <label className="row" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
               <input type="checkbox" checked={ackConflict} onChange={(e) => setAckConflict(e.target.checked)} />

@@ -33,13 +33,19 @@ export const ConfirmLocationInput = z.object({
   userNotes: z.string().trim().max(1000).nullable().default(null),
   /** The buyer keeps a heading that points away from the place, knowingly. */
   acknowledgeHeadingConflict: z.boolean().default(false),
+  /** The buyer confirms the camera really stands right at the place's map point. */
+  confirmNearPlace: z.boolean().default(false),
   /** Present when the user picked a Google Places result; absent in manual mode. */
   googlePlace: GooglePlaceSnapshot.nullable().default(null),
 });
 
-export const ResolveHeadingInput = z.object({
-  /** face_target: set the heading to the estimated target bearing. acknowledge: keep the buyer's heading. */
-  action: z.enum(["face_target", "acknowledge"]),
+export const ResolveLocationInput = z.object({
+  /**
+   * face_target: set the heading to the estimated target bearing.
+   * acknowledge: keep the buyer's heading despite the conflict.
+   * confirm_position: the buyer confirms a camera position near the place point is intended.
+   */
+  action: z.enum(["face_target", "acknowledge", "confirm_position"]),
 });
 
 export const LocationSearchInput = z.object({
