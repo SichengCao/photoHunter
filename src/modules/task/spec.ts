@@ -105,7 +105,7 @@ export const TaskSpecCore = z.object({
   difficultyReason: text(300),
 });
 
-/** What Claude returns when interpreting a free-text request. */
+/** What the AI returns when interpreting a free-text request. */
 export const InterpretOutput = z.object({
   locationQuery: z
     .string()
@@ -118,7 +118,7 @@ export const InterpretOutput = z.object({
   ambiguities: z.array(text(200)).max(5).describe("Questions the buyer should answer; empty if the request is clear"),
 });
 
-/** What Claude returns when planning shots for a confirmed location. */
+/** What the AI returns when planning shots for a confirmed location. */
 export const PlanOutput = z
   .object({
     shots: z.array(Shot).min(1).max(12),
@@ -130,7 +130,8 @@ export const PlanOutput = z
   });
 
 export const SpecProvenance = z.object({
-  generatedBy: z.literal("claude"),
+  /** AI provider that produced the spec; the exact model is in ai_calls. */
+  generatedBy: z.enum(["openai", "anthropic"]),
   /** Camera positions, bearings and distances are AI suggestions, not verified facts. */
   cameraParams: z.literal("ai_suggestion_unverified"),
 });
@@ -151,7 +152,7 @@ export type InterpretOutput = z.infer<typeof InterpretOutput>;
 export type PlanOutput = z.infer<typeof PlanOutput>;
 export type TaskSpec = z.infer<typeof TaskSpec>;
 
-export function specFromInterpretation(out: InterpretOutput): TaskSpec {
+export function specFromInterpretation(out: InterpretOutput, generatedBy: "openai" | "anthropic"): TaskSpec {
   return {
     ...out.spec,
     schemaVersion: SPEC_SCHEMA_VERSION,
@@ -159,7 +160,7 @@ export function specFromInterpretation(out: InterpretOutput): TaskSpec {
     ambiguities: out.ambiguities,
     shots: [],
     planNotes: [],
-    provenance: { generatedBy: "claude", cameraParams: "ai_suggestion_unverified" },
+    provenance: { generatedBy, cameraParams: "ai_suggestion_unverified" },
   };
 }
 

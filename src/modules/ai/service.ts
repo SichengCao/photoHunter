@@ -12,10 +12,13 @@ import {
 import { callStructured } from "./structured";
 import type { StructuredTransport } from "./transport";
 
-export const MODELS = {
-  planner: "claude-sonnet-5-5",
-  screener: "claude-haiku-5-5",
-} as const;
+export type AiProvider = "openai" | "anthropic";
+
+/** Planner: request interpretation and shot planning. Screener: cheap safety screen. */
+export const PROVIDER_MODELS: Record<AiProvider, { planner: string; screener: string }> = {
+  openai: { planner: "gpt-6.1-sol", screener: "gpt-6-luna" },
+  anthropic: { planner: "claude-sonnet-5-5", screener: "claude-haiku-5-5" },
+};
 
 export const SafetyOutput = z.object({
   verdict: z.enum(["allow", "review", "reject"]),
@@ -61,6 +64,7 @@ export interface AiCallContext {
 
 /** The single internal AI interface. Business code depends on this, not on the SDK. */
 export interface AiService {
+  readonly provider: AiProvider;
   screenRequest(requestText: string, ctx: AiCallContext): Promise<SafetyOutput>;
   interpretRequest(requestText: string, lang: Lang, ctx: AiCallContext): Promise<InterpretOutput>;
   planShots(input: PlanContext, ctx: AiCallContext): Promise<PlanOutput>;
@@ -68,8 +72,13 @@ export interface AiService {
 
 const wrap = (tag: string, body: string) => `<${tag}>\n${body}\n</${tag}>`;
 
-export function createAiService(transport: StructuredTransport, opts: { timeoutMs: number }): AiService {
+export function createAiService(
+  transport: StructuredTransport,
+  opts: { timeoutMs: number; provider: AiProvider },
+): AiService {
+  const MODELS = PROVIDER_MODELS[opts.provider];
   return {
+    provider: opts.provider,
     screenRequest(requestText, ctx) {
       return callStructured(
         {
@@ -79,7 +88,7 @@ export function createAiService(transport: StructuredTransport, opts: { timeoutM
           system: SCREEN_SYSTEM,
           user: wrap("request", requestText),
           schema: SafetyOutput,
-          maxTokens: 2_000,
+          maxTokens: 4_000,
           effort: "low",
           timeoutMs: opts.timeoutMs,
           taskId: ctx.taskId,

@@ -229,7 +229,7 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
   };
 }
 
-/** Writes each Claude call to ai_calls as the signed-in user (and to the server log). */
+/** Writes each AI call to ai_calls as the signed-in user (and to the server log). */
 export function supabaseAiLogger(db: SupabaseClient): AiLogger {
   return {
     async log(r: AiCallRecord) {

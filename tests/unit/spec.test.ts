@@ -16,7 +16,7 @@ describe("Task Spec schemas", () => {
   });
 
   it("builds a stored spec marked as unverified AI camera suggestions", () => {
-    const spec = specWithPlan(specFromInterpretation(interpretFixture()), planFixture());
+    const spec = specWithPlan(specFromInterpretation(interpretFixture(), "openai"), planFixture());
     const parsed = TaskSpec.parse(spec);
     expect(parsed.schemaVersion).toBe(1);
     expect(parsed.provenance.cameraParams).toBe("ai_suggestion_unverified");
@@ -55,7 +55,7 @@ describe("Task Spec schemas", () => {
   });
 
   it("rejects a stored spec from a different schema version", () => {
-    const spec = { ...specFromInterpretation(interpretFixture()), schemaVersion: 2 };
+    const spec = { ...specFromInterpretation(interpretFixture(), "openai"), schemaVersion: 2 };
     expect(TaskSpec.safeParse(spec).success).toBe(false);
   });
 });

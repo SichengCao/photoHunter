@@ -1,6 +1,6 @@
 # LocaShot
 
-LocaShot is a marketplace where creators commission real-world footage. This repository holds MVP 1, milestone M0: a buyer types a shooting request, confirms the location and the camera position on a map, and gets a structured shot plan from Claude, stored in the database.
+LocaShot is a marketplace where creators commission real-world footage. This repository holds MVP 1, milestone M0: a buyer types a shooting request, confirms the location and the camera position on a map, and gets a structured AI-generated shot plan, stored in the database.
 
 - Planning doc (v5): https://claude.ai/artifact/KH9QEJUdGCZQxYKCBtP5c3
 - M0 checklist and decisions: [docs/m0-plan.md](docs/m0-plan.md)
@@ -9,7 +9,7 @@ LocaShot is a marketplace where creators commission real-world footage. This rep
 
 ## Stack
 
-Next.js 16 (App Router, TypeScript) · Supabase (Postgres, Auth, RLS) · Claude API (only AI provider) · Google Maps Platform (Places API (New), Maps JavaScript API, Street View metadata) · Zod · Vitest + PGlite.
+Next.js 16 (App Router, TypeScript) · Supabase (Postgres, Auth, RLS) · OpenAI API (default AI provider; Claude selectable with `AI_PROVIDER=anthropic`) · Google Maps Platform (Places API (New), Maps JavaScript API, Street View metadata) · Zod · Vitest + PGlite.
 
 ## Layout
 
@@ -17,7 +17,7 @@ Next.js 16 (App Router, TypeScript) · Supabase (Postgres, Auth, RLS) · Claude 
 src/
   app/                  pages and route handlers (/api/tasks, /api/location/search, /api/health)
   modules/
-    ai/                 the single internal AI interface; transport.ts is the only SDK touchpoint
+    ai/                 the single internal AI interface; *-transport.ts are the only SDK touchpoints
     task/               Task Spec schema, inputs, service, repositories
     location/           Google Places search and Street View metadata
     storyboard/         camera geometry and framing math ported from the V2 prototype

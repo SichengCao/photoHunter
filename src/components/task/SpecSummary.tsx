@@ -11,7 +11,7 @@ export function SpecSummary({ spec }: { spec: TaskSpec }) {
     <section className="card">
       <div className="row spread">
         <h2>{t("task.spec")}</h2>
-        <span className="badge ai">Claude</span>
+        <span className="badge ai">{spec.provenance.generatedBy === "openai" ? "OpenAI" : "Claude"}</span>
       </div>
       <p>{spec.summary}</p>
       <dl className="kv">

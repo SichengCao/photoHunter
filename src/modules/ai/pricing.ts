@@ -1,5 +1,6 @@
-// USD per million tokens. Source: Anthropic price list as of 2026-11-15; re-check before
-// relying on reported costs. Cache writes use the 5-minute TTL rate (1.25× input).
+// USD per million tokens, standard tier, as of 2026-11-15; re-check before relying on
+// reported costs. OpenAI: developers.openai.com/api/docs/pricing (prompts ≤ 272K tokens;
+// no cache-write charge). Anthropic: cache writes use the 5-minute TTL rate.
 interface Price {
   input: number;
   output: number;
@@ -8,6 +9,9 @@ interface Price {
 }
 
 const PRICES: Record<string, Price> = {
+  "gpt-6.1-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0 },
+  "gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 0 },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0 },
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
   // Haiku 5.5 prices apply to prompts up to 100K tokens; ours are far below that.
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
@@ -25,7 +29,8 @@ export interface TokenUsage {
 
 /** Estimated cost in USD, or null when the model is not in the price table. */
 export function estimateCostUsd(model: string, u: TokenUsage): number | null {
-  const p = PRICES[model];
+  // OpenAI reports dated snapshots (gpt-6-luna-2026-…); price them as the base model.
+  const p = PRICES[model] ?? PRICES[model.replace(/-\d{4}-\d{2}-\d{2}$/, "")];
   if (!p) return null;
   const usd =
     (u.inputTokens * p.input +

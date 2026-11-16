@@ -1,12 +1,12 @@
-// Runs eval/requests.json through the real Claude pipeline (screen → interpret → plan),
+// Runs eval/requests.json through the real AI pipeline (AI_PROVIDER, default openai) (screen → interpret → plan),
 // checks each result against its expectations and records measured cost and latency.
-// Usage: npm run eval:plan [sample-id]   (needs ANTHROPIC_API_KEY; costs roughly a dollar per run)
+// Usage: npm run eval:plan [sample-id]   (needs the provider's API key; costs real money)
 import fs from "node:fs";
 import path from "node:path";
-import Anthropic from "@anthropic-ai/sdk";
+import { requireAiKey, serverEnv } from "@/env";
+import { transportFor } from "@/modules/ai";
 import type { AiCallRecord } from "@/modules/ai/logger";
 import { createAiService } from "@/modules/ai/service";
-import { anthropicTransport } from "@/modules/ai/transport";
 import { compass } from "@/modules/storyboard/geo";
 import { detectLang } from "@/modules/task/inputs";
 import { specFromInterpretation, type InterpretOutput, type PlanOutput } from "@/modules/task/spec";
@@ -18,16 +18,13 @@ interface Sample {
   expect: Record<string, unknown>;
 }
 
-const key = process.env.ANTHROPIC_API_KEY;
-if (!key) {
-  console.error("ANTHROPIC_API_KEY is not set.");
-  process.exit(1);
-}
+const env = serverEnv();
+const key = requireAiKey(env);
 
 const root = path.resolve(import.meta.dirname, "..");
 const samples: Sample[] = JSON.parse(fs.readFileSync(path.join(root, "eval/requests.json"), "utf8"));
 const only = process.argv[2];
-const ai = createAiService(anthropicTransport(new Anthropic({ apiKey: key })), { timeoutMs: 180_000 });
+const ai = createAiService(transportFor(env.AI_PROVIDER, key), { timeoutMs: 180_000, provider: env.AI_PROVIDER });
 
 interface Result {
   id: string;
@@ -73,7 +70,7 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
       const tt = s.shoot.toTarget;
       const plan = await ai.planShots(
         {
-          spec: specFromInterpretation(interp),
+          spec: specFromInterpretation(interp, env.AI_PROVIDER),
           lang,
           location: {
             label: interp.locationQuery ?? s.id,
@@ -120,7 +117,7 @@ const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.le
 const checks = results.flatMap((r) => r.checks);
 
 const lines = [
-  `# Eval run ${new Date().toISOString()}`,
+  `# Eval run ${new Date().toISOString()} · ${env.AI_PROVIDER}`,
   "",
   `Samples: ${results.length} · checks passed: ${checks.filter((c) => c.pass).length}/${checks.length} · errors: ${results.filter((r) => r.error).length}`,
   `Total estimated cost: $${sum((c) => c.estimatedCostUsd).toFixed(4)} · calls: ${all.length} · non-ok calls: ${all.filter((c) => c.status !== "ok").length}`,

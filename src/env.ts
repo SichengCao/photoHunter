@@ -12,6 +12,11 @@ const optional = z
 const ServerEnv = z.object({
   NEXT_PUBLIC_SUPABASE_URL: optional.pipe(z.url().optional()),
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: optional,
+  AI_PROVIDER: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.enum(["openai", "anthropic"]).default("openai"),
+  ),
+  OPENAI_API_KEY: optional,
   ANTHROPIC_API_KEY: optional,
   GOOGLE_MAPS_SERVER_KEY: optional,
   NEXT_PUBLIC_GOOGLE_MAPS_BROWSER_KEY: optional,
@@ -37,12 +42,12 @@ export function resetEnvCache() {
   cached = undefined;
 }
 
-export type Integration = "supabase" | "anthropic" | "google_places" | "google_maps_js";
+export type Integration = "supabase" | "ai" | "google_places" | "google_maps_js";
 
 export function integrationStatus(env: ServerEnv = serverEnv()): Record<Integration, boolean> {
   return {
     supabase: Boolean(env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY),
-    anthropic: Boolean(env.ANTHROPIC_API_KEY),
+    ai: Boolean(env.AI_PROVIDER === "openai" ? env.OPENAI_API_KEY : env.ANTHROPIC_API_KEY),
     google_places: Boolean(env.GOOGLE_MAPS_SERVER_KEY),
     google_maps_js: Boolean(env.NEXT_PUBLIC_GOOGLE_MAPS_BROWSER_KEY),
   };
@@ -58,8 +63,10 @@ export function requireSupabase(env: ServerEnv = serverEnv()) {
   return { url, key };
 }
 
-export function requireAnthropicKey(env: ServerEnv = serverEnv()): string {
-  return env.ANTHROPIC_API_KEY ?? missing("ANTHROPIC_API_KEY");
+export function requireAiKey(env: ServerEnv = serverEnv()): string {
+  return env.AI_PROVIDER === "openai"
+    ? (env.OPENAI_API_KEY ?? missing("OPENAI_API_KEY"))
+    : (env.ANTHROPIC_API_KEY ?? missing("ANTHROPIC_API_KEY"));
 }
 
 export function requireGoogleServerKey(env: ServerEnv = serverEnv()): string {

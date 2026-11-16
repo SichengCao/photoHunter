@@ -174,7 +174,7 @@ describe("anthropicTransport with the real SDK", () => {
     };
 
     const records: AiCallRecord[] = [];
-    const ai = createAiService(anthropicTransport(sdkWith(fakeFetch)), { timeoutMs: 5_000 });
+    const ai = createAiService(anthropicTransport(sdkWith(fakeFetch)), { timeoutMs: 5_000, provider: "anthropic" });
     const out = await ai.interpretRequest("8 seconds of the Lucky entrance", "en", {
       logger: { log: async (r) => void records.push(r) },
     });

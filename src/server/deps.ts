@@ -7,8 +7,11 @@ import { streetViewMetadata } from "@/modules/location/google";
 import { supabaseAiLogger, supabaseTaskRepo } from "@/modules/task/repo-supabase";
 import type { TaskDeps } from "@/modules/task/service";
 
-// Resolves the Claude client only when a call is made, so reading a task works without an API key.
+// Resolves the AI client only when a call is made, so reading a task works without an API key.
 const lazyAi: AiService = {
+  get provider() {
+    return serverEnv().AI_PROVIDER;
+  },
   screenRequest: (...a) => getAiService().screenRequest(...a),
   interpretRequest: (...a) => getAiService().interpretRequest(...a),
   planShots: (...a) => getAiService().planShots(...a),

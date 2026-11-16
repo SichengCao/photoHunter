@@ -61,7 +61,7 @@ export async function createTaskFromRequest(deps: TaskDeps, raw: unknown): Promi
     throw new AppError("safety_rejected", safety.reason, { category: safety.category });
   }
 
-  const spec = TaskSpec.parse(specFromInterpretation(interpreted.value));
+  const spec = TaskSpec.parse(specFromInterpretation(interpreted.value, deps.ai.provider));
   const taskId = await deps.repo.createTaskWithSpec({
     title: spec.title,
     requestText,

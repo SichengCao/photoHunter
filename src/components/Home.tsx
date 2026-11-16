@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { Integration } from "@/env";
 import { useI18n } from "@/lib/i18n";
 
-const ORDER: Integration[] = ["supabase", "anthropic", "google_places", "google_maps_js"];
+const ORDER: Integration[] = ["supabase", "ai", "google_places", "google_maps_js"];
 
 export function Home() {
   const { t } = useI18n();

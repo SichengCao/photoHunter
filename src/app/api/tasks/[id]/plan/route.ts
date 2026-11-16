@@ -3,7 +3,7 @@ import { isUuid, respond } from "@/server/http";
 import { taskDeps } from "@/server/deps";
 import { generatePlan } from "@/modules/task/service";
 
-// Planning with Claude can take tens of seconds.
+// AI planning can take tens of seconds.
 export const maxDuration = 120;
 
 export async function POST(_req: Request, ctx: RouteContext<"/api/tasks/[id]/plan">) {

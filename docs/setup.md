@@ -33,17 +33,19 @@ update public.profiles set role = 'admin' where id = (select id from auth.users 
 
 **Google 缓存清理**：M0 只在读取时忽略过期的 Google 内容。正式上线前，需要每天执行一次 `select public.purge_expired_google_cache();`（可用 Supabase Cron 设置）。
 
-## 2. Claude API
+## 2. AI（默认 OpenAI）
 
-1. https://console.anthropic.com → API Keys → 新建 key，填入 `ANTHROPIC_API_KEY`。
-2. 在 Workspace 的 Limits 里设置月度支出上限（例如 $20）。
+1. https://platform.openai.com → API keys → 新建 key，填入 `OPENAI_API_KEY`。
+2. Settings → Billing：充值（账户余额为 0 时所有调用都会返回 429 `insufficient_quota`），并在 Limits 里设置月度上限。
 3. 验证结构化输出和实际成本：
    ```bash
-   npm run test:live     # 一条 Lucky 样例，花费约几美分，会打印每次调用的 token、费用和耗时
+   npm run test:live     # 一条 Lucky 样例，会打印每次调用的 token、费用和耗时
    npm run eval:plan     # 10 条样例，结果写入 eval/results/
    ```
 
-使用的模型：`claude-sonnet-5-5`（理解需求、规划镜头）和 `claude-haiku-5-5`（合规初筛）。请求带服务端拒答回退（`fallbacks: "default"`）。
+使用的模型：`gpt-6.1-sol`（理解需求、规划镜头，$2 / $10 每百万 token）和 `gpt-6-luna`（合规初筛，$0.10 / $0.50）。价格见 [OpenAI 定价页](https://developers.openai.com/api/docs/pricing)。
+
+切回 Claude：`.env.local` 里设 `AI_PROVIDER=anthropic` 并填 `ANTHROPIC_API_KEY`，模型为 `claude-sonnet-5-5` / `claude-haiku-5-5`。
 
 ## 3. Google Maps Platform
 

@@ -9,11 +9,14 @@ afterEach(() => {
 describe("server env", () => {
   it("treats blank values from .env.example as unset", () => {
     vi.stubEnv("AI_TIMEOUT_MS", "");
+    vi.stubEnv("AI_PROVIDER", "");
+    vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
     const env = serverEnv();
     expect(env.AI_TIMEOUT_MS).toBe(90_000);
-    expect(integrationStatus(env).anthropic).toBe(false);
+    expect(env.AI_PROVIDER).toBe("openai");
+    expect(integrationStatus(env).ai).toBe(false);
     expect(integrationStatus(env).supabase).toBe(false);
   });
 

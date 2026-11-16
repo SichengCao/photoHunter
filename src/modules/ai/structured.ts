@@ -52,6 +52,14 @@ export async function callStructured<S extends z.ZodType>(
       if (e instanceof TransportError) {
         const status: AiCallStatus = e.kind === "timeout" ? "timeout" : "error";
         await safeLog(deps.logger, emptyUsage(base, status, latencyMs, e.requestId, e.message));
+        // An empty balance or a bad key will not fix itself on retry; say so plainly.
+        if (e.code === "insufficient_quota") {
+          throw new AppError(
+            "not_configured",
+            "The AI account has no credits left. Add billing credits with the provider.",
+          );
+        }
+        if (e.status === 401) throw new AppError("not_configured", "The AI provider rejected the API key.");
         if (e.kind === "timeout")
           throw new AppError("ai_timeout", "The AI service took too long to respond. Please try again.");
         throw new AppError("ai_error", "The AI service is unavailable. Please try again.", { status: e.status });

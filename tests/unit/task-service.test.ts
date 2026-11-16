@@ -94,6 +94,7 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
 function fakeAi(over: Partial<AiService> = {}): AiService & { planInputs: PlanContext[] } {
   const planInputs: PlanContext[] = [];
   return {
+    provider: "openai",
     planInputs,
     screenRequest: async (_t, ctx) => {
       await ctx.logger.log(rec("screen_request"));

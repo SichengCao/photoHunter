@@ -34,6 +34,8 @@ export class TransportError extends Error {
     message: string,
     readonly status: number | null = null,
     readonly requestId: string | null = null,
+    /** Provider error code, e.g. OpenAI's "insufficient_quota". */
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "TransportError";

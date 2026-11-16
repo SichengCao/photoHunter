@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { requireAiKey, serverEnv } from "@/env";
+import { transportFor } from "@/modules/ai";
+import type { AiCallRecord } from "@/modules/ai/logger";
+import { createAiService } from "@/modules/ai/service";
+import { InterpretOutput, PlanOutput, specFromInterpretation } from "@/modules/task/spec";
+import { LUCKY_REQUEST } from "../fixtures";
+
+// Calls the configured provider's real API (AI_PROVIDER, default openai; costs a few cents).
+// Run with: npm run test:live
+const env = serverEnv();
+const hasKey = env.AI_PROVIDER === "openai" ? Boolean(env.OPENAI_API_KEY) : Boolean(env.ANTHROPIC_API_KEY);
+
+describe.skipIf(!hasKey)(`${env.AI_PROVIDER} structured output (live)`, () => {
+  it("screens, interprets and plans the Lucky request", async () => {
+    const records: AiCallRecord[] = [];
+    const logger = { log: async (r: AiCallRecord) => void records.push(r) };
+    const ai = createAiService(transportFor(env.AI_PROVIDER, requireAiKey(env)), {
+      timeoutMs: 180_000,
+      provider: env.AI_PROVIDER,
+    });
+
+    try {
+      const safety = await ai.screenRequest(LUCKY_REQUEST, { logger });
+      expect(safety.verdict).toBe("allow");
+
+      const interp = InterpretOutput.parse(await ai.interpretRequest(LUCKY_REQUEST, "en", { logger }));
+      expect(interp.spec.deliverable.orientation).toBe("vertical");
+      expect(interp.spec.deliverable.totalDurationSec).toBe(8);
+      expect(interp.locationQuery?.toLowerCase()).toContain("lucky");
+
+      const plan = PlanOutput.parse(
+        await ai.planShots(
+          {
+            spec: specFromInterpretation(interp, env.AI_PROVIDER),
+            lang: "en",
+            location: {
+              label: "Lucky Apartments",
+              googleName: null,
+              googleAddress: null,
+              shootLat: 43.0719,
+              shootLng: -89.3995,
+              shootHeadingDeg: 0,
+              userNotes: null,
+              toTarget: { bearingDeg: 0, compass: "N", distanceM: 45 },
+              streetView: "unknown",
+            },
+          },
+          { logger },
+        ),
+      );
+      expect(plan.shots.length).toBeGreaterThan(0);
+      expect(plan.shots.some((s) => s.movement.type === "push")).toBe(true);
+    } finally {
+      // Measured, not assumed: print what this run actually cost, even if it failed.
+      console.table(
+        records.map((r) => ({
+          op: r.operation,
+          model: r.servedModel,
+          status: r.status,
+          in: r.inputTokens,
+          cached: r.cacheReadTokens,
+          out: r.outputTokens,
+          usd: r.estimatedCostUsd,
+          s: (r.latencyMs / 1000).toFixed(1),
+          err: r.errorMessage?.slice(0, 120),
+        })),
+      );
+    }
+    expect(records.every((r) => r.status === "ok")).toBe(true);
+  }, 600_000);
+});
