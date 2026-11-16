@@ -4,9 +4,19 @@ import { FrameDiagram } from "@/components/storyboard/FrameDiagram";
 import { MovePreview } from "@/components/storyboard/MovePreview";
 import { useI18n } from "@/lib/i18n";
 import { compass, type Orientation } from "@/modules/storyboard/geo";
-import type { Shot } from "@/modules/task/spec";
+import type { DirectionView } from "@/modules/task/direction";
+import type { RequestedStage, Shot } from "@/modules/task/spec";
 
-export function ShotCard({ shot, index, orientation }: { shot: Shot; index: number; orientation: Orientation }) {
+interface Props {
+  shot: Shot;
+  index: number;
+  orientation: Orientation;
+  /** The single actionable direction for every shot, decided by code. */
+  direction: DirectionView | null;
+  stage: RequestedStage | null;
+}
+
+export function ShotCard({ shot, index, orientation, direction, stage }: Props) {
   const { t } = useI18n();
   const [view, setView] = useState<"diagram" | "preview">("diagram");
   const m = shot.movement;
@@ -25,6 +35,14 @@ export function ShotCard({ shot, index, orientation }: { shot: Shot; index: numb
           {shot.durationSec}s · {t(`lens.${shot.lens}`)}
         </span>
       </div>
+      {(stage || shot.continuesPrevious) && (
+        <div className="row">
+          {stage && shot.stage !== null && (
+            <span className="badge diag">{t("plan.stage", { n: shot.stage + 1, desc: stage.description })}</span>
+          )}
+          {shot.continuesPrevious && <span className="faint">{t("plan.continues")}</span>}
+        </div>
+      )}
       <div className="shot">
         <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
           <div className="seg" role="group" style={{ justifySelf: "start" }}>
@@ -71,9 +89,19 @@ export function ShotCard({ shot, index, orientation }: { shot: Shot; index: numb
             <span>
               <strong>{t("plan.placement")}:</strong> {c.placementNote}
             </span>
-            {c.facingBearingDeg !== null && (
+            {direction && direction.status !== "unknown" && (
               <span>
-                <strong>{t("plan.facing")}:</strong> {compass(c.facingBearingDeg)} · {Math.round(c.facingBearingDeg)}°
+                <strong>{t("plan.facing")}:</strong>{" "}
+                {direction.actionableHeadingDeg === null ? (
+                  <span className="badge warn">{t("dir.pending")}</span>
+                ) : (
+                  <>
+                    {compass(direction.actionableHeadingDeg)} · {direction.actionableHeadingDeg}°{" "}
+                    <span className="faint">
+                      ({direction.actionableSource === "buyer" ? t("dir.fromBuyer") : t("dir.fromTarget")})
+                    </span>
+                  </>
+                )}
               </span>
             )}
             {c.distanceToSubjectM !== null && (

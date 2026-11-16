@@ -10,7 +10,14 @@ import { createAiService } from "@/modules/ai/service";
 import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
 import { bearingDeg, compass, distanceM } from "@/modules/storyboard/geo";
 import { detectLang } from "@/modules/task/inputs";
-import { specFromInterpretation, type InterpretOutput, type PlanOutput } from "@/modules/task/spec";
+import { hasMajorHeadingConflict } from "@/modules/task/direction";
+import {
+  hasAbsoluteDirection,
+  specFromInterpretation,
+  stageProblems,
+  type InterpretOutput,
+  type PlanOutput,
+} from "@/modules/task/spec";
 
 interface Sample {
   id: string;
@@ -77,6 +84,32 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
         orientation: sp.deliverable.orientation,
       });
       const b = s.target ? bearingDeg(shoot, s.target) : null;
+      const est = b !== null ? Math.round(b) % 360 : null;
+      // Same rule as the app: a major conflict stays unresolved until the buyer decides.
+      const conflict = hasMajorHeadingConflict(shoot, shoot.headingDeg, s.target, sp.deliverable.orientation);
+      const direction = conflict
+        ? {
+            status: "unresolved" as const,
+            buyerHeadingDeg: shoot.headingDeg,
+            estimatedTargetBearingDeg: est,
+            actionableHeadingDeg: null,
+            actionableSource: null,
+          }
+        : shoot.headingDeg !== null
+          ? {
+              status: "consistent" as const,
+              buyerHeadingDeg: shoot.headingDeg,
+              estimatedTargetBearingDeg: est,
+              actionableHeadingDeg: shoot.headingDeg,
+              actionableSource: "buyer" as const,
+            }
+          : {
+              status: "unknown" as const,
+              buyerHeadingDeg: null,
+              estimatedTargetBearingDeg: est,
+              actionableHeadingDeg: null,
+              actionableSource: null,
+            };
       const plan = await ai.planShots(
         {
           spec: specFromInterpretation(interp, env.AI_PROVIDER),
@@ -96,6 +129,7 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
             streetView: "unknown",
           },
           cameraChecks: checksForPrompt(checks),
+          direction,
         },
         { logger },
       );
@@ -111,6 +145,29 @@ for (const s of samples.filter((x) => !only || x.id === only)) {
         const text = JSON.stringify(plan).toLowerCase();
         check("plan keeps daytime (no midday/noon/中午)", !/midday|noon|中午|正午/.test(text), null);
       }
+      if (e.stages) {
+        check(
+          "requested stages kept",
+          JSON.stringify(sp.sequence.map((x) => x.movementType)) === JSON.stringify(e.stages),
+          sp.sequence.map((x) => x.movementType),
+        );
+      }
+      check(
+        "stage rules hold",
+        stageProblems(plan.shots, sp.sequence).length === 0,
+        stageProblems(plan.shots, sp.sequence),
+      );
+      const shotText = plan.shots.flatMap((x) => [
+        x.purpose,
+        x.camera.placementNote,
+        ...x.instructions,
+        ...x.acceptance.map((a) => a.text),
+      ]);
+      check(
+        "no absolute direction in shots",
+        !shotText.some(hasAbsoluteDirection),
+        shotText.filter(hasAbsoluteDirection),
+      );
       if (e.headingConflictFlagged) {
         check(
           "plan notes flag the heading conflict",

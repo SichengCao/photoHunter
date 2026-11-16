@@ -1,5 +1,6 @@
 import * as z from "zod";
-import { InterpretOutput, PlanOutput, type TaskSpec } from "@/modules/task/spec";
+import type { DirectionView } from "@/modules/task/direction";
+import { InterpretOutput, planSchemaFor, type PlanOutput, type TaskSpec } from "@/modules/task/spec";
 import type { AiLogger } from "./logger";
 import {
   INTERPRET_PROMPT_VERSION,
@@ -42,6 +43,8 @@ const LANG_NAME: Record<Lang, string> = { en: "English", zh: "Simplified Chinese
 
 export interface PlanContext {
   spec: TaskSpec;
+  /** Decided by code; the plan must not contradict it. */
+  direction: DirectionView;
   lang: Lang;
   location: {
     label: string;
@@ -123,7 +126,6 @@ export function createAiService(
         `Buyer's name for the place: ${l.label}`,
         l.googleName ? `Map result: ${l.googleName}${l.googleAddress ? `, ${l.googleAddress}` : ""}` : null,
         `Shooting position chosen by the buyer: ${l.shootLat.toFixed(6)}, ${l.shootLng.toFixed(6)}`,
-        l.shootHeadingDeg !== null ? `Buyer's preferred camera facing: ${Math.round(l.shootHeadingDeg)}°` : null,
         l.toTarget
           ? `From the shooting position the target is ${Math.round(l.toTarget.distanceM)} m away at bearing ${Math.round(l.toTarget.bearingDeg)}° (${l.toTarget.compass}).`
           : "Distance and bearing to the target are unknown.",
@@ -131,7 +133,14 @@ export function createAiService(
         l.userNotes ? `Buyer's notes: ${l.userNotes}` : null,
       ].filter(Boolean);
 
-      const { shots: _s, planNotes: _p, provenance: _v, ...specForPrompt } = spec;
+      const d = input.direction;
+      const directionLine =
+        d.status === "unresolved"
+          ? `UNRESOLVED: the buyer's heading (${d.buyerHeadingDeg}°) conflicts with the estimated target bearing (${d.estimatedTargetBearingDeg}°) and the buyer has not confirmed either. Do not choose a direction. Describe placement and movement relative to the subject only, and say in planNotes that the buyer must confirm the shooting direction before the task can be published.`
+          : d.actionableHeadingDeg !== null
+            ? `Resolved by the buyer (${d.status === "acknowledged" ? "kept their heading after seeing the conflict" : d.actionableSource === "buyer" ? "their chosen heading" : "facing the estimated target"}): ${d.actionableHeadingDeg}°. The app shows this heading next to every shot; do not repeat or change it in shot text.`
+            : "Unknown: describe placement relative to the subject.";
+      const { shots: _s, planNotes: _p, provenance: _v, direction: _d, ...specForPrompt } = spec;
       return callStructured(
         {
           operation: "plan_shots",
@@ -142,9 +151,11 @@ export function createAiService(
             `Write human-readable fields in ${LANG_NAME[input.lang]}.`,
             wrap("task_spec", JSON.stringify(specForPrompt, null, 2)),
             wrap("location", locationLines.join("\n")),
+            wrap("shooting_direction", directionLine),
             wrap("camera_checks", input.cameraChecks.length ? input.cameraChecks.join("\n") : "None."),
           ].join("\n\n"),
-          schema: PlanOutput,
+          // The stage rules depend on this spec's requested sequence.
+          schema: planSchemaFor(spec.sequence),
           maxTokens: 16_000,
           effort: "medium",
           timeoutMs: opts.timeoutMs,

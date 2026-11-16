@@ -1,4 +1,5 @@
 import "server-only";
+import { unstable_rethrow } from "next/navigation";
 import { isAppError } from "@/lib/errors";
 
 export type ApiError = { error: { code: string; message: string; details?: unknown } };
@@ -12,6 +13,8 @@ export async function respond(fn: () => Promise<unknown>, okStatus = 200): Promi
     const body = await fn();
     return Response.json(body, { status: okStatus });
   } catch (e) {
+    // Let Next.js internal control-flow errors (e.g. prerender aborts on request data) through.
+    unstable_rethrow(e);
     if (isAppError(e)) {
       const body: ApiError = { error: { code: e.code, message: e.message, details: e.details } };
       return Response.json(body, { status: e.status });

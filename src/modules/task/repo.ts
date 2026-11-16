@@ -48,6 +48,8 @@ export const GoogleCache = z.object({
 });
 export type GoogleCache = z.infer<typeof GoogleCache>;
 
+export type HeadingConflict = "none" | "unresolved" | "acknowledged";
+
 export interface LocationRow {
   id: string;
   taskId: string;
@@ -59,6 +61,8 @@ export interface LocationRow {
   googlePlaceId: string | null;
   googleCache: GoogleCache | null;
   googleCachedUntil: string | null;
+  headingConflict: HeadingConflict;
+  headingConflictResolvedAt: string | null;
   confirmedAt: string;
 }
 
@@ -71,6 +75,7 @@ export interface LocationWrite {
   googlePlaceId: string | null;
   googleCache: GoogleCache | null;
   googleCachedUntil: string | null;
+  headingConflict: HeadingConflict;
 }
 
 export interface AiCallSummary {
@@ -112,5 +117,10 @@ export interface TaskRepo {
   getSpecVersion(taskId: string, version: number): Promise<SpecVersionRow | null>;
   upsertLocation(taskId: string, loc: LocationWrite): Promise<LocationRow>;
   getLocation(taskId: string): Promise<LocationRow | null>;
+  /** Changes only the heading fields; the plan stays valid because shots carry no absolute heading. */
+  updateHeading(
+    taskId: string,
+    h: { shootHeadingDeg: number | null; headingConflict: HeadingConflict; headingConflictResolvedAt: string | null },
+  ): Promise<LocationRow>;
   listAiCalls(taskId: string): Promise<AiCallSummary[]>;
 }

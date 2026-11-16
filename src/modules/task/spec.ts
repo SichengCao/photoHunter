@@ -2,7 +2,8 @@ import * as z from "zod";
 
 // Task Spec is the contract shared by the AI output, the API, the JSONB column and the UI.
 // Stored versions are immutable; bump SPEC_SCHEMA_VERSION on any breaking change.
-export const SPEC_SCHEMA_VERSION = 1;
+export const SPEC_SCHEMA_VERSION = 2;
+// v1 (2026-11-15) is still read for display; stored versions are never rewritten.
 
 export const ORIENTATIONS = ["vertical", "horizontal", "square"] as const;
 // "daytime" keeps a buyer's broad "during the day" instead of narrowing it to a specific slot.
@@ -55,28 +56,32 @@ const ALLOWED_DIRECTIONS: Record<(typeof MOVE_TYPES)[number], readonly (typeof D
   orbit: ["clockwise", "counterclockwise"],
 };
 
-export const MovementParams = z
-  .object({
-    type: z.enum(MOVE_TYPES),
-    direction: z
-      .enum(DIRECTIONS)
-      .describe(
-        "static: none; push: forward; pull: backward; pan: left|right; tilt: up|down; walk: forward|backward|left|right; orbit: clockwise|counterclockwise",
-      ),
-    speed: z.enum(SPEEDS),
-    startFraming: z.enum(FRAMINGS),
-    endFraming: z
-      .enum(FRAMINGS)
-      .describe("push must end tighter than it starts, pull looser; static keeps the same framing"),
-  })
-  .refine((m) => ALLOWED_DIRECTIONS[m.type].includes(m.direction), {
-    message: "direction does not match movement type",
-    path: ["direction"],
-  })
-  .refine((m) => framingChangeFits(m.type, m.startFraming, m.endFraming), {
-    message: "push must end tighter than it starts, pull looser, static unchanged",
-    path: ["endFraming"],
-  });
+const MovementFields = z.object({
+  type: z.enum(MOVE_TYPES),
+  direction: z
+    .enum(DIRECTIONS)
+    .describe(
+      "static: none; push: forward; pull: backward; pan: left|right; tilt: up|down; walk: forward|backward|left|right; orbit: clockwise|counterclockwise",
+    ),
+  speed: z.enum(SPEEDS),
+  startFraming: z.enum(FRAMINGS),
+  endFraming: z
+    .enum(FRAMINGS)
+    .describe("push must end tighter than it starts, pull looser; static keeps the same framing"),
+});
+
+const directionFits = (m: z.infer<typeof MovementFields>) => ALLOWED_DIRECTIONS[m.type].includes(m.direction);
+
+/** v1 movement rules, used only to read stored v1 specs. */
+const MovementParamsV1 = MovementFields.refine(directionFits, { message: "direction does not match movement type" });
+
+export const MovementParams = MovementFields.refine(directionFits, {
+  message: "direction does not match movement type",
+  path: ["direction"],
+}).refine((m) => framingChangeFits(m.type, m.startFraming, m.endFraming), {
+  message: "push must end tighter than it starts, pull looser, static unchanged",
+  path: ["endFraming"],
+});
 
 /** A push that ends at the same framing it started with is not a push. */
 export function framingChangeFits(
@@ -91,14 +96,25 @@ export function framingChangeFits(
   return true;
 }
 
+// Absolute directions (degrees, compass headings) are not allowed in shot text: the
+// shooting direction is decided once, deterministically, from the buyer's heading and the
+// estimated target bearing (see ShootingDirection and service.shootingDirection).
+const ABSOLUTE_DIRECTION = [
+  /\d{1,3}(?:\.\d+)?\s*°/,
+  /\b(?:face|facing|faces|point|pointing|aim|aiming|turn|turning|head|heading)\s+(?:due\s+)?(?:north|south|east|west|northeast|northwest|southeast|southwest|[NSEW]{1,3})\b/i,
+  /\bbearing\b/i,
+  /(?:朝|面向|面朝|对着|朝向)\s*(?:正)?[东南西北]/,
+];
+export const hasAbsoluteDirection = (t: string) => ABSOLUTE_DIRECTION.some((re) => re.test(t));
+const noAbsoluteDirection = (max: number) =>
+  text(max).refine((t) => !hasAbsoluteDirection(t), {
+    message: "use directions relative to the subject or landmarks, not degrees or compass headings",
+  });
+
 export const ShotCamera = z.object({
-  placementNote: text(300).describe("Where to stand, in plain words, relative to landmarks"),
-  facingBearingDeg: z
-    .number()
-    .min(0)
-    .max(360)
-    .nullable()
-    .describe("Suggested compass bearing the camera faces; null if unknown"),
+  placementNote: noAbsoluteDirection(300).describe(
+    "Where to stand, relative to the buyer's shooting position, the subject or landmarks. No degrees or compass headings.",
+  ),
   distanceToSubjectM: z.number().min(0).max(2000).nullable(),
   heightM: z.number().min(0).max(30).nullable(),
 });
@@ -109,20 +125,38 @@ export const Shot = z.object({
     .regex(/^s\d{1,2}$/)
     .describe("s1, s2, …"),
   name: text(80),
-  purpose: text(300),
+  purpose: noAbsoluteDirection(300),
+  /** Which buyer-requested stage this shot carries out (index into TaskSpec.sequence). */
+  stage: z
+    .number()
+    .int()
+    .min(0)
+    .max(7)
+    .nullable()
+    .describe("Index of the requested stage this shot carries out, or null"),
+  continuesPrevious: z.boolean().describe("True if filmed in the same continuous take as the previous shot"),
   durationSec: z.number().min(1).max(60),
   lens: z.enum(LENSES).describe("ultra = 13 mm equivalent, main = 26 mm, tele = 77 mm"),
   movement: MovementParams,
   camera: ShotCamera,
   subjects: z.array(text(80)).max(6),
-  instructions: z.array(text(240)).min(1).max(6),
+  instructions: z.array(noAbsoluteDirection(240)).min(1).max(6),
   acceptance: z
-    .array(z.object({ text: text(200), required: z.boolean() }))
+    .array(z.object({ text: noAbsoluteDirection(200), required: z.boolean() }))
     .min(1)
     .max(6),
 });
 
-export const TaskSpecCore = z.object({
+/** An action the buyer explicitly asked for in order ("first…, then…"). */
+export const RequestedStage = z.object({
+  description: text(160),
+  movementType: z
+    .enum(MOVE_TYPES)
+    .nullable()
+    .describe("The movement this stage asks for, if stated or clearly implied (a stable wide opening is static)"),
+});
+
+const CoreFields = {
   title: text(160),
   summary: text(600),
   deliverable: Deliverable,
@@ -133,6 +167,14 @@ export const TaskSpecCore = z.object({
   equipment: z.enum(EQUIPMENT),
   difficulty: z.enum(TIERS),
   difficultyReason: text(300),
+};
+
+export const TaskSpecCore = z.object({
+  ...CoreFields,
+  sequence: z
+    .array(RequestedStage)
+    .max(8)
+    .describe("Sequential actions the buyer explicitly asked for, in order. Empty if the buyer described no order."),
 });
 
 /** What the AI returns when interpreting a free-text request. */
@@ -148,22 +190,55 @@ export const InterpretOutput = z.object({
   ambiguities: z.array(text(200)).max(5).describe("Questions the buyer should answer; empty if the request is clear"),
 });
 
-/** What the AI returns when planning shots for a confirmed location. */
-export const PlanOutput = z
-  .object({
-    shots: z.array(Shot).min(1).max(12),
-    planNotes: z.array(text(240)).max(6),
-  })
-  .refine((p) => new Set(p.shots.map((s) => s.id)).size === p.shots.length, {
-    message: "shot ids must be unique",
-    path: ["shots"],
+const PlanFields = z.object({
+  shots: z.array(Shot).min(1).max(12),
+  planNotes: z.array(text(240)).max(6),
+});
+
+/** Every requested stage must be carried out, in order, by a shot of the requested movement. */
+export function stageProblems(shots: Shot[], sequence: z.infer<typeof RequestedStage>[]): string[] {
+  const problems: string[] = [];
+  if (new Set(shots.map((s) => s.id)).size !== shots.length) problems.push("shot ids must be unique");
+  let last = -1;
+  for (const s of shots) {
+    if (s.stage === null) continue;
+    if (s.stage >= sequence.length) problems.push(`${s.id}: stage ${s.stage} does not exist`);
+    if (s.stage < last) problems.push(`${s.id}: stages must stay in the requested order`);
+    last = Math.max(last, s.stage);
+    const want = sequence[s.stage]?.movementType;
+    if (want && s.movement.type !== want)
+      problems.push(`${s.id}: stage ${s.stage} asks for ${want}, got ${s.movement.type}`);
+  }
+  sequence.forEach((st, i) => {
+    if (!shots.some((s) => s.stage === i)) problems.push(`requested stage ${i} ("${st.description}") has no shot`);
   });
+  return problems;
+}
+
+/** The plan schema for a given spec: the stage rules depend on that spec's sequence. */
+export function planSchemaFor(sequence: z.infer<typeof RequestedStage>[]) {
+  return PlanFields.superRefine((p, ctx) => {
+    for (const message of stageProblems(p.shots, sequence)) ctx.addIssue({ code: "custom", message, path: ["shots"] });
+  });
+}
+
+export const PlanOutput = planSchemaFor([]);
 
 export const SpecProvenance = z.object({
   /** AI provider that produced the spec; the exact model is in ai_calls. */
   generatedBy: z.enum(["openai", "anthropic"]),
-  /** Camera positions, bearings and distances are AI suggestions, not verified facts. */
+  /** Camera positions and distances are AI suggestions, not verified facts. */
   cameraParams: z.literal("ai_suggestion_unverified"),
+});
+
+export const DIRECTION_STATUSES = ["consistent", "unresolved", "acknowledged", "unknown"] as const;
+
+/** Snapshot of the shooting direction when the plan was generated. Set by code, not by the AI. */
+export const ShootingDirection = z.object({
+  buyerHeadingDeg: z.number().min(0).lt(360).nullable(),
+  /** Estimated from map coordinates; not verified on site. */
+  estimatedTargetBearingDeg: z.number().min(0).lt(360).nullable(),
+  status: z.enum(DIRECTION_STATUSES),
 });
 
 export const TaskSpec = TaskSpecCore.extend({
@@ -173,14 +248,79 @@ export const TaskSpec = TaskSpecCore.extend({
   shots: z.array(Shot).max(12),
   planNotes: z.array(z.string().max(240)).max(6),
   provenance: SpecProvenance,
+  direction: ShootingDirection.nullable(),
+});
+
+// --- v1, read-only -----------------------------------------------------------------
+const ShotV1 = z.object({
+  id: z.string(),
+  name: z.string(),
+  purpose: z.string(),
+  durationSec: z.number(),
+  lens: z.enum(LENSES),
+  movement: MovementParamsV1,
+  camera: z.object({
+    placementNote: z.string(),
+    facingBearingDeg: z.number().nullable(),
+    distanceToSubjectM: z.number().nullable(),
+    heightM: z.number().nullable(),
+  }),
+  subjects: z.array(z.string()),
+  instructions: z.array(z.string()),
+  acceptance: z.array(z.object({ text: z.string(), required: z.boolean() })),
+});
+
+const TaskSpecV1 = z.object({
+  ...CoreFields,
+  schemaVersion: z.literal(1),
+  locationQuery: z.string().nullable(),
+  ambiguities: z.array(z.string()),
+  shots: z.array(ShotV1),
+  planNotes: z.array(z.string()),
+  provenance: z.object({ generatedBy: z.enum(["openai", "anthropic", "claude"]), cameraParams: z.string() }),
 });
 
 export type MovementParams = z.infer<typeof MovementParams>;
 export type Shot = z.infer<typeof Shot>;
+export type RequestedStage = z.infer<typeof RequestedStage>;
 export type TaskSpecCore = z.infer<typeof TaskSpecCore>;
 export type InterpretOutput = z.infer<typeof InterpretOutput>;
 export type PlanOutput = z.infer<typeof PlanOutput>;
+export type ShootingDirection = z.infer<typeof ShootingDirection>;
 export type TaskSpec = z.infer<typeof TaskSpec>;
+
+/**
+ * Reads any stored spec version into the current shape, in memory only. v1 shots lose their
+ * per-shot facing (it could contradict the buyer's heading) and have no requested stages.
+ * Returns null when the JSON matches no known version.
+ */
+export function normalizeSpec(raw: unknown): TaskSpec | null {
+  const v2 = TaskSpec.safeParse(raw);
+  if (v2.success) return v2.data;
+  const v1 = TaskSpecV1.safeParse(raw);
+  if (!v1.success) return null;
+  const o = v1.data;
+  return {
+    ...o,
+    schemaVersion: SPEC_SCHEMA_VERSION,
+    sequence: [],
+    direction: null,
+    provenance: {
+      generatedBy: o.provenance.generatedBy === "claude" ? "anthropic" : o.provenance.generatedBy,
+      cameraParams: "ai_suggestion_unverified",
+    },
+    shots: o.shots.map((sh) => ({
+      ...sh,
+      stage: null,
+      continuesPrevious: false,
+      camera: {
+        placementNote: sh.camera.placementNote,
+        distanceToSubjectM: sh.camera.distanceToSubjectM,
+        heightM: sh.camera.heightM,
+      },
+    })),
+  };
+}
 
 export function specFromInterpretation(out: InterpretOutput, generatedBy: "openai" | "anthropic"): TaskSpec {
   return {
@@ -191,9 +331,10 @@ export function specFromInterpretation(out: InterpretOutput, generatedBy: "opena
     shots: [],
     planNotes: [],
     provenance: { generatedBy, cameraParams: "ai_suggestion_unverified" },
+    direction: null,
   };
 }
 
-export function specWithPlan(prev: TaskSpec, plan: PlanOutput): TaskSpec {
-  return { ...prev, shots: plan.shots, planNotes: plan.planNotes };
+export function specWithPlan(prev: TaskSpec, plan: PlanOutput, direction: ShootingDirection | null): TaskSpec {
+  return { ...prev, shots: plan.shots, planNotes: plan.planNotes, direction };
 }

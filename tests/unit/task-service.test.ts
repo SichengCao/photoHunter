@@ -4,6 +4,7 @@ import type { AiCallRecord } from "@/modules/ai/logger";
 import type { AiService, PlanContext } from "@/modules/ai/service";
 import type { LocationRow, SpecVersionRow, TaskRepo, TaskRow } from "@/modules/task/repo";
 import {
+  resolveHeading,
   confirmLocation,
   createTaskFromRequest,
   generatePlan,
@@ -82,11 +83,24 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
     async upsertLocation(taskId, l) {
       if (!mine(taskId)) throw new AppError("not_found", "Task not found.");
       store.locations = store.locations.filter((x) => x.taskId !== taskId);
-      const row = { id: crypto.randomUUID(), taskId, ownerId: userId, confirmedAt: new Date().toISOString(), ...l };
+      const row = {
+        id: crypto.randomUUID(),
+        taskId,
+        ownerId: userId,
+        confirmedAt: new Date().toISOString(),
+        headingConflictResolvedAt: null,
+        ...l,
+      };
       store.locations.push(row);
       return row;
     },
     getLocation: async (taskId) => store.locations.find((l) => l.taskId === taskId && l.ownerId === userId) ?? null,
+    async updateHeading(taskId, h) {
+      const row = store.locations.find((l) => l.taskId === taskId && l.ownerId === userId);
+      if (!row) throw new AppError("not_found", "Location not found.");
+      Object.assign(row, h);
+      return row;
+    },
     listAiCalls: async () => [],
   };
 }
@@ -308,6 +322,122 @@ describe("location and planning", () => {
     const detail = await getTaskDetail(deps("alice"), taskId);
     expect(detail.task.status).toBe("planned");
     expect(detail.spec?.shots).toHaveLength(3);
+  });
+});
+
+describe("shooting direction conflict (2026-11-15 Lucky regression)", () => {
+  // ~11 m north of the place point, facing north: the place is behind the camera.
+  const CONFLICT = {
+    label: "Lucky",
+    shootLat: 43.073041,
+    shootLng: -89.398318,
+    shootHeadingDeg: 0,
+    googlePlace: { ...LUCKY, lat: 43.0729455, lng: -89.398334 },
+  };
+
+  async function planned(input: Record<string, unknown> = CONFLICT) {
+    const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
+    await confirmLocation(deps("alice"), taskId, input);
+    const ai = fakeAi();
+    await generatePlan(deps("alice", { ai }), taskId);
+    return { taskId, ai };
+  }
+
+  it("stores a major conflict as unresolved and plans without choosing a direction", async () => {
+    const { taskId, ai } = await planned();
+    const d = ai.planInputs[0].direction;
+    expect(d.status).toBe("unresolved");
+    expect(d.buyerHeadingDeg).toBe(0);
+    expect(d.estimatedTargetBearingDeg).toBe(187);
+    expect(d.actionableHeadingDeg).toBeNull();
+
+    const detail = await getTaskDetail(deps("alice"), taskId);
+    expect(detail.spec?.direction).toEqual({
+      buyerHeadingDeg: 0,
+      estimatedTargetBearingDeg: 187,
+      status: "unresolved",
+    });
+    expect(detail.direction?.actionableHeadingDeg).toBeNull();
+    // Drafts and preliminary plans are allowed; only publishing is blocked.
+    expect(detail.task.status).toBe("planned");
+    expect(detail.spec?.shots.length).toBeGreaterThan(0);
+    expect(detail.publishBlockers).toEqual(["heading_unresolved"]);
+  });
+
+  it("keeps the buyer heading and the target estimate as separate values, and never moves the camera", async () => {
+    const { taskId } = await planned();
+    const loc = await deps("alice").repo.getLocation(taskId);
+    expect([loc?.shootLat, loc?.shootLng, loc?.shootHeadingDeg, loc?.headingConflict]).toEqual([
+      43.073041,
+      -89.398318,
+      0,
+      "unresolved",
+    ]);
+  });
+
+  it("unblocks publishing when the buyer acknowledges, keeping their heading", async () => {
+    const { taskId } = await planned();
+    const versionsBefore = JSON.stringify(store.specs);
+    await resolveHeading(deps("alice"), taskId, { action: "acknowledge" });
+    const detail = await getTaskDetail(deps("alice"), taskId);
+    expect(detail.direction).toMatchObject({
+      status: "acknowledged",
+      actionableHeadingDeg: 0,
+      actionableSource: "buyer",
+    });
+    expect(detail.publishBlockers).toEqual([]);
+    expect(JSON.stringify(store.specs)).toBe(versionsBefore); // no spec version rewritten
+    expect(detail.task.status).toBe("planned"); // the plan stays valid
+  });
+
+  it("unblocks publishing when the buyer chooses to face the place", async () => {
+    const { taskId } = await planned();
+    await resolveHeading(deps("alice"), taskId, { action: "face_target" });
+    const detail = await getTaskDetail(deps("alice"), taskId);
+    expect(detail.location?.shootHeadingDeg).toBe(187);
+    expect(detail.direction).toMatchObject({
+      status: "consistent",
+      actionableHeadingDeg: 187,
+      actionableSource: "buyer",
+    });
+    expect(detail.publishBlockers).toEqual([]);
+  });
+
+  it("records an acknowledgement given while confirming the location", async () => {
+    const { taskId, ai } = await planned({ ...CONFLICT, acknowledgeHeadingConflict: true });
+    expect(ai.planInputs[0].direction).toMatchObject({ status: "acknowledged", actionableHeadingDeg: 0 });
+    expect((await getTaskDetail(deps("alice"), taskId)).publishBlockers).toEqual([]);
+  });
+
+  it("does not flag a heading that faces the place", async () => {
+    const { taskId } = await planned({ ...CONFLICT, shootHeadingDeg: 187 });
+    const detail = await getTaskDetail(deps("alice"), taskId);
+    expect(detail.location?.headingConflict).toBe("none");
+    expect(detail.publishBlockers).toEqual([]);
+  });
+
+  it("rejects an unknown resolution action and needs a location first", async () => {
+    const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
+    expect(await codeOf(resolveHeading(deps("alice"), taskId, { action: "teleport" }))).toBe("invalid_input");
+    expect(await codeOf(resolveHeading(deps("alice"), taskId, { action: "acknowledge" }))).toBe("conflict");
+    expect(await codeOf(resolveHeading(deps("bob"), taskId, { action: "acknowledge" }))).toBe("not_found");
+  });
+});
+
+describe("spec version history", () => {
+  it("plans an old v1 task into a new v2 version and leaves v1 untouched", async () => {
+    const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
+    // Replace v1 with the shape stored before 2026-11-16.
+    const v1 = store.specs[0];
+    const { sequence: _s, direction: _d, ...rest } = v1.spec as Record<string, unknown>;
+    v1.spec = { ...rest, schemaVersion: 1, timeOfDay: "midday" };
+    const frozen = JSON.stringify(v1.spec);
+
+    await confirmLocation(deps("alice"), taskId, SHOOT);
+    const { version, spec } = await generatePlan(deps("alice"), taskId);
+    expect(version).toBe(2);
+    expect(spec.schemaVersion).toBe(2);
+    expect(JSON.stringify(store.specs[0].spec)).toBe(frozen);
   });
 });
 

@@ -40,6 +40,19 @@ export function SpecSummary({ spec }: { spec: TaskSpec }) {
         <List title={t("task.mustHave")} items={spec.mustHave} />
         <List title={t("task.avoid")} items={spec.avoid} />
       </div>
+      {spec.sequence.length > 0 && (
+        <div>
+          <span className="eyebrow">{t("task.sequence")}</span>
+          <ol>
+            {spec.sequence.map((st, i) => (
+              <li key={i}>
+                {st.description}
+                {st.movementType && <span className="faint"> · {t(`move.${st.movementType}`)}</span>}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
       {spec.ambiguities.length > 0 && (
         <div className="note warn">
           <strong>{t("task.questions")}</strong>

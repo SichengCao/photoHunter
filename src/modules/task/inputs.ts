@@ -31,8 +31,15 @@ export const ConfirmLocationInput = z.object({
   shootLng: lng,
   shootHeadingDeg: z.number().finite().min(0).lt(360).nullable().default(null),
   userNotes: z.string().trim().max(1000).nullable().default(null),
+  /** The buyer keeps a heading that points away from the place, knowingly. */
+  acknowledgeHeadingConflict: z.boolean().default(false),
   /** Present when the user picked a Google Places result; absent in manual mode. */
   googlePlace: GooglePlaceSnapshot.nullable().default(null),
+});
+
+export const ResolveHeadingInput = z.object({
+  /** face_target: set the heading to the estimated target bearing. acknowledge: keep the buyer's heading. */
+  action: z.enum(["face_target", "acknowledge"]),
 });
 
 export const LocationSearchInput = z.object({

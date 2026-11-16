@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { api, errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
+import { compass } from "@/modules/storyboard/geo";
+import type { DirectionView } from "@/modules/task/direction";
 import type { TaskRow } from "@/modules/task/repo";
 import type { TaskSpec } from "@/modules/task/spec";
 import { ShotCard } from "./ShotCard";
@@ -10,10 +12,11 @@ interface Props {
   task: TaskRow;
   spec: TaskSpec;
   hasLocation: boolean;
+  direction: DirectionView | null;
   onPlanned: () => void | Promise<void>;
 }
 
-export function PlanSection({ task, spec, hasLocation, onPlanned }: Props) {
+export function PlanSection({ task, spec, hasLocation, direction, onPlanned }: Props) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,8 +65,16 @@ export function PlanSection({ task, spec, hasLocation, onPlanned }: Props) {
           <p className={`note ${offBy > 0.15 ? "warn" : "ok"}`}>
             {t("plan.totalVsTarget", { total: Math.round(total * 10) / 10, target })}
           </p>
+          {direction && <DirectionLine d={direction} />}
           {spec.shots.map((shot, i) => (
-            <ShotCard key={shot.id} shot={shot} index={i} orientation={spec.deliverable.orientation} />
+            <ShotCard
+              key={shot.id}
+              shot={shot}
+              index={i}
+              orientation={spec.deliverable.orientation}
+              direction={direction}
+              stage={shot.stage !== null ? (spec.sequence[shot.stage] ?? null) : null}
+            />
           ))}
           {spec.planNotes.length > 0 && (
             <div>
@@ -78,5 +89,33 @@ export function PlanSection({ task, spec, hasLocation, onPlanned }: Props) {
         </>
       )}
     </section>
+  );
+}
+
+function DirectionLine({ d }: { d: DirectionView }) {
+  const { t } = useI18n();
+  const text =
+    d.status === "unresolved"
+      ? t("dir.unresolved", {
+          buyer: d.buyerHeadingDeg ?? "—",
+          est: d.estimatedTargetBearingDeg ?? "—",
+          edir: d.estimatedTargetBearingDeg !== null ? compass(d.estimatedTargetBearingDeg) : "—",
+        })
+      : d.status === "acknowledged" && d.actionableHeadingDeg !== null
+        ? t("dir.acknowledged", {
+            deg: d.actionableHeadingDeg,
+            dir: compass(d.actionableHeadingDeg),
+            est: d.estimatedTargetBearingDeg ?? "—",
+          })
+        : d.actionableHeadingDeg !== null
+          ? t(d.actionableSource === "buyer" ? "dir.consistent.buyer" : "dir.consistent.target", {
+              deg: d.actionableHeadingDeg,
+              dir: compass(d.actionableHeadingDeg),
+            })
+          : t("dir.unknown");
+  return (
+    <p className={`note ${d.status === "unresolved" ? "warn" : ""}`}>
+      <strong>{t("dir.title")}:</strong> {text}
+    </p>
   );
 }

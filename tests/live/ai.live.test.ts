@@ -6,7 +6,8 @@ import { transportFor } from "@/modules/ai/providers";
 import type { AiCallRecord } from "@/modules/ai/logger";
 import { createAiService } from "@/modules/ai/service";
 import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
-import { InterpretOutput, PlanOutput, specFromInterpretation } from "@/modules/task/spec";
+import { hasAbsoluteDirection, planSchemaFor, stageProblems } from "@/modules/task/spec";
+import { InterpretOutput, specFromInterpretation } from "@/modules/task/spec";
 import { TEMPLATES } from "@/lib/i18n/dict";
 
 // The full Lucky template, which says "recorded during the daytime".
@@ -42,7 +43,7 @@ describe.skipIf(!hasKey)(`${env.AI_PROVIDER} structured output (live)`, () => {
       const target = { lat: 43.0729455, lng: -89.398334 };
       const checks = cameraChecks({ shoot, headingDeg: 0, target, orientation: "vertical" });
 
-      const plan = PlanOutput.parse(
+      const plan = planSchemaFor(interp.spec.sequence).parse(
         await ai.planShots(
           {
             spec: specFromInterpretation(interp, env.AI_PROVIDER),
@@ -59,11 +60,28 @@ describe.skipIf(!hasKey)(`${env.AI_PROVIDER} structured output (live)`, () => {
               streetView: "available",
             },
             cameraChecks: checksForPrompt(checks),
+            // Unresolved conflict: the buyer has not confirmed a direction.
+            direction: {
+              status: "unresolved",
+              buyerHeadingDeg: 0,
+              estimatedTargetBearingDeg: 187,
+              actionableHeadingDeg: null,
+              actionableSource: null,
+            },
           },
           { logger },
         ),
       );
       expect(plan.shots.length).toBeGreaterThan(0);
+      // Regression: the three requested stages stay distinct, in order, with matching movements.
+      expect(interp.spec.sequence.map((st) => st.movementType)).toEqual(["static", "push", "pan"]);
+      expect(stageProblems(plan.shots, interp.spec.sequence)).toEqual([]);
+      // Regression: no absolute heading in any actionable shot text while the direction is unresolved.
+      for (const s of plan.shots) {
+        for (const t of [s.purpose, s.camera.placementNote, ...s.instructions, ...s.acceptance.map((a) => a.text)]) {
+          expect(hasAbsoluteDirection(t), t).toBe(false);
+        }
+      }
       const push = plan.shots.find((s) => s.movement.type === "push");
       expect(push).toBeDefined();
       // Regression: a push must end tighter than it starts (enforced by the schema too).

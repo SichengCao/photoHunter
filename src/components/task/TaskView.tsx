@@ -83,13 +83,36 @@ export function TaskView({ id }: { id: string }) {
         />
       ) : (
         <LocationSummary
+          taskId={task.id}
           location={location}
+          direction={detail.direction}
+          onResolved={load}
           orientation={spec?.deliverable.orientation ?? "vertical"}
           onChange={() => setEditingLocation(true)}
         />
       )}
 
-      {spec && <PlanSection task={task} spec={spec} hasLocation={Boolean(location)} onPlanned={load} />}
+      {spec && (
+        <PlanSection
+          task={task}
+          spec={spec}
+          hasLocation={Boolean(location)}
+          direction={detail.direction}
+          onPlanned={load}
+        />
+      )}
+
+      {detail.publishBlockers.length > 0 && (
+        <section className="card">
+          <h2>{t("ready.title")}</h2>
+          <ul>
+            {detail.publishBlockers.map((b) => (
+              <li key={b}>{t(`ready.${b}`)}</li>
+            ))}
+          </ul>
+          <p className="faint">{t("ready.draftOk")}</p>
+        </section>
+      )}
 
       <AiUsage calls={detail.aiCalls} />
 

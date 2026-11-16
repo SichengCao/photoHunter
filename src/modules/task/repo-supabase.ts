@@ -54,6 +54,8 @@ const LocationDb = z
     google_place_id: z.string().nullable(),
     google_cache: GoogleCache.nullable().catch(null),
     google_cached_until: z.string().nullable(),
+    heading_conflict: z.enum(["none", "unresolved", "acknowledged"]),
+    heading_conflict_resolved_at: z.string().nullable(),
     confirmed_at: z.string(),
   })
   .transform((r): LocationRow => ({
@@ -67,6 +69,8 @@ const LocationDb = z
     googlePlaceId: r.google_place_id,
     googleCache: r.google_cache,
     googleCachedUntil: r.google_cached_until,
+    headingConflict: r.heading_conflict,
+    headingConflictResolvedAt: r.heading_conflict_resolved_at,
     confirmedAt: r.confirmed_at,
   }));
 
@@ -113,7 +117,7 @@ function fail(e: PostgrestError): never {
 const TASK_COLS =
   "id,buyer_id,status,title,request_text,request_lang,difficulty,orientation,total_duration_sec,current_spec_version,safety_verdict,safety_reason,created_at,updated_at";
 const LOC_COLS =
-  "id,task_id,label,shoot_lat,shoot_lng,shoot_heading_deg,user_notes,google_place_id,google_cache,google_cached_until,confirmed_at";
+  "id,task_id,label,shoot_lat,shoot_lng,shoot_heading_deg,user_notes,google_place_id,google_cache,google_cached_until,heading_conflict,heading_conflict_resolved_at,confirmed_at";
 
 export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
   return {
@@ -199,6 +203,8 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
             google_place_id: l.googlePlaceId,
             google_cache: l.googleCache,
             google_cached_until: l.googleCachedUntil,
+            heading_conflict: l.headingConflict,
+            heading_conflict_resolved_at: l.headingConflict === "acknowledged" ? new Date().toISOString() : null,
             confirmed_at: new Date().toISOString(),
           },
           { onConflict: "task_id" },
@@ -213,6 +219,24 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
       const { data, error } = await db.from("locations").select(LOC_COLS).eq("task_id", taskId).maybeSingle();
       if (error) fail(error);
       return data ? LocationDb.parse(data) : null;
+    },
+
+    async updateHeading(taskId, h) {
+      const { data, error } = await db
+        .from("locations")
+        .update({
+          shoot_heading_deg: h.shootHeadingDeg,
+          heading_conflict: h.headingConflict,
+          heading_conflict_resolved_at: h.headingConflictResolvedAt,
+        })
+        .eq("task_id", taskId)
+        .select(LOC_COLS)
+        .single();
+      if (error) {
+        if (error.code === "PGRST116") throw new AppError("not_found", "Location not found.");
+        fail(error);
+      }
+      return LocationDb.parse(data);
     },
 
     async listAiCalls(taskId) {

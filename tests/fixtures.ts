@@ -16,13 +16,18 @@ export const interpretFixture = (): InterpretOutput => ({
       frameRate: "any",
       colorProfile: "standard",
     },
-    timeOfDay: "midday",
+    timeOfDay: "daytime",
     subjects: ["Building facade", "Entrance", "Street"],
     mustHave: ["Building entrance clearly visible"],
     avoid: [],
     equipment: "gimbal",
     difficulty: "T2",
     difficultyReason: "Push and pan need a gimbal to stay smooth.",
+    sequence: [
+      { description: "Stable wide shot of the whole building", movementType: "static" },
+      { description: "Slow push toward the entrance", movementType: "push" },
+      { description: "Pan left to the surrounding street", movementType: "pan" },
+    ],
   },
   ambiguities: [],
 });
@@ -31,6 +36,8 @@ export const planFixture = (): PlanOutput => ({
   shots: [
     {
       id: "s1",
+      stage: 0,
+      continuesPrevious: false,
       name: "Wide establishing",
       purpose: "Show the whole building",
       durationSec: 3,
@@ -38,7 +45,6 @@ export const planFixture = (): PlanOutput => ({
       movement: { type: "static", direction: "none", speed: "slow", startFraming: "wide", endFraming: "wide" },
       camera: {
         placementNote: "From the shooting position, face the entrance",
-        facingBearingDeg: 0,
         distanceToSubjectM: 40,
         heightM: 1.5,
       },
@@ -48,6 +54,8 @@ export const planFixture = (): PlanOutput => ({
     },
     {
       id: "s2",
+      stage: 1,
+      continuesPrevious: true,
       name: "Push to entrance",
       purpose: "Draw attention to the entrance",
       durationSec: 3,
@@ -55,7 +63,6 @@ export const planFixture = (): PlanOutput => ({
       movement: { type: "push", direction: "forward", speed: "slow", startFraming: "wide", endFraming: "medium" },
       camera: {
         placementNote: "Walk slowly toward the entrance",
-        facingBearingDeg: null,
         distanceToSubjectM: null,
         heightM: null,
       },
@@ -65,12 +72,14 @@ export const planFixture = (): PlanOutput => ({
     },
     {
       id: "s3",
+      stage: 2,
+      continuesPrevious: true,
       name: "Pan to street",
       purpose: "Show the surroundings",
       durationSec: 2,
       lens: "main",
       movement: { type: "pan", direction: "left", speed: "medium", startFraming: "medium", endFraming: "medium" },
-      camera: { placementNote: "Stay at the entrance", facingBearingDeg: 270, distanceToSubjectM: null, heightM: null },
+      camera: { placementNote: "Stay at the entrance", distanceToSubjectM: null, heightM: null },
       subjects: ["Street"],
       instructions: ["Rotate left smoothly"],
       acceptance: [{ text: "Street visible at the end", required: false }],

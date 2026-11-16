@@ -6,9 +6,18 @@ import type { AiService, PlanContext, SafetyOutput } from "@/modules/ai/service"
 import type { StreetViewResult } from "@/modules/location/google";
 import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
 import { bearingDeg, compass, distanceM } from "@/modules/storyboard/geo";
-import { ConfirmLocationInput, CreateTaskInput, detectLang } from "./inputs";
+import {
+  conflictOnConfirm,
+  directionSnapshot,
+  hasMajorHeadingConflict,
+  publishBlockers,
+  shootingDirection,
+  type DirectionView,
+  type PublishBlocker,
+} from "./direction";
+import { ConfirmLocationInput, CreateTaskInput, ResolveHeadingInput, detectLang } from "./inputs";
 import type { AiCallSummary, GoogleCache, LocationRow, TaskRepo, TaskRow } from "./repo";
-import { SPEC_SCHEMA_VERSION, TaskSpec, specFromInterpretation, specWithPlan } from "./spec";
+import { SPEC_SCHEMA_VERSION, TaskSpec, normalizeSpec, specFromInterpretation, specWithPlan } from "./spec";
 
 export interface TaskDeps {
   repo: TaskRepo;
@@ -93,6 +102,13 @@ export async function confirmLocation(deps: TaskDeps, taskId: string, raw: unkno
     : { status: "unknown", reason: "not_configured" };
 
   const place = input.googlePlace;
+  const spec = task.currentSpecVersion ? await currentSpec(deps, task) : null;
+  const major = hasMajorHeadingConflict(
+    { lat: input.shootLat, lng: input.shootLng },
+    input.shootHeadingDeg,
+    place,
+    spec?.deliverable.orientation ?? "vertical",
+  );
   const hasGoogleContent = place !== null || streetView.status !== "unknown";
   const googleCache: GoogleCache | null = hasGoogleContent
     ? {
@@ -112,11 +128,41 @@ export async function confirmLocation(deps: TaskDeps, taskId: string, raw: unkno
     googlePlaceId: place?.placeId ?? null,
     googleCache,
     googleCachedUntil: googleCache ? new Date(now.getTime() + GOOGLE_CACHE_TTL_MS).toISOString() : null,
+    headingConflict: conflictOnConfirm(major, input.acknowledgeHeadingConflict),
   });
 
   // A new location makes any existing plan stale; the buyer regenerates it.
   await deps.repo.setStatus(taskId, "location_confirmed");
   return loc;
+}
+
+/**
+ * Resolves a heading conflict without touching the plan: shots carry no absolute heading,
+ * so the stored plan versions stay valid and unchanged.
+ */
+export async function resolveHeading(deps: TaskDeps, taskId: string, raw: unknown): Promise<LocationRow> {
+  const { action } = parseInput(ResolveHeadingInput, raw);
+  await loadTask(deps, taskId);
+  const loc = await deps.repo.getLocation(taskId);
+  if (!loc) throw new AppError("conflict", "Confirm the location first.");
+  const now = (deps.now ?? (() => new Date()))();
+
+  if (action === "face_target") {
+    const est = shootingDirection(loc, liveGoogleCache(loc, now)).estimatedTargetBearingDeg;
+    if (est === null)
+      throw new AppError("conflict", "The place's coordinates are no longer available. Confirm the location again.");
+    return deps.repo.updateHeading(taskId, {
+      shootHeadingDeg: est,
+      headingConflict: "none",
+      headingConflictResolvedAt: now.toISOString(),
+    });
+  }
+  if (loc.headingConflict !== "unresolved") return loc;
+  return deps.repo.updateHeading(taskId, {
+    shootHeadingDeg: loc.shootHeadingDeg,
+    headingConflict: "acknowledged",
+    headingConflictResolvedAt: now.toISOString(),
+  });
 }
 
 /** Google content past its cache window is treated as absent. */
@@ -151,8 +197,11 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
     orientation: current.deliverable.orientation,
   });
 
+  const direction = shootingDirection(loc, cache);
+
   const ctx: PlanContext = {
     spec: current,
+    direction,
     lang: task.requestLang,
     location: {
       label: loc.label,
@@ -169,7 +218,7 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
   };
 
   const plan = await deps.ai.planShots(ctx, { logger: deps.aiLogger, taskId });
-  const spec = TaskSpec.parse(specWithPlan(current, plan));
+  const spec = TaskSpec.parse(specWithPlan(current, plan, directionSnapshot(direction)));
   const version = await deps.repo.addSpecVersion(taskId, "ai_plan", SPEC_SCHEMA_VERSION, spec, "planned");
   return { version, spec };
 }
@@ -178,10 +227,10 @@ async function currentSpec(deps: TaskDeps, task: TaskRow): Promise<TaskSpec> {
   if (!task.currentSpecVersion) throw new AppError("conflict", "This task has no spec yet.");
   const row = await deps.repo.getSpecVersion(task.id, task.currentSpecVersion);
   if (!row) throw new AppError("not_found", "Spec version not found.");
-  const parsed = TaskSpec.safeParse(row.spec);
-  if (!parsed.success)
-    throw new AppError("conflict", `Stored spec v${row.version} does not match schema v${SPEC_SCHEMA_VERSION}.`);
-  return parsed.data;
+  // Older stored versions are upgraded in memory only; the stored JSON is never rewritten.
+  const spec = normalizeSpec(row.spec);
+  if (!spec) throw new AppError("conflict", `Stored spec v${row.version} matches no known schema version.`);
+  return spec;
 }
 
 export interface TaskDetail {
@@ -189,6 +238,8 @@ export interface TaskDetail {
   spec: TaskSpec | null;
   location: (Omit<LocationRow, "googleCache"> & { googleCache: GoogleCache | null }) | null;
   aiCalls: AiCallSummary[];
+  direction: DirectionView | null;
+  publishBlockers: PublishBlocker[];
 }
 
 export async function getTaskDetail(deps: TaskDeps, taskId: string): Promise<TaskDetail> {
@@ -199,10 +250,13 @@ export async function getTaskDetail(deps: TaskDeps, taskId: string): Promise<Tas
     deps.repo.getLocation(taskId),
     deps.repo.listAiCalls(taskId),
   ]);
+  const cache = loc ? liveGoogleCache(loc, now) : null;
   return {
     task,
     spec,
-    location: loc ? { ...loc, googleCache: liveGoogleCache(loc, now) } : null,
+    location: loc ? { ...loc, googleCache: cache } : null,
     aiCalls,
+    direction: loc ? shootingDirection(loc, cache) : null,
+    publishBlockers: publishBlockers(task, spec, loc),
   };
 }

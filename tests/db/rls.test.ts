@@ -184,6 +184,28 @@ describe("locations", () => {
     ).rejects.toThrow(/row-level security|duplicate key/);
   });
 
+  it("track the heading conflict, defaulting to none and rejecting unknown states", async () => {
+    const taskId = await createTask(ALICE);
+    await as(ALICE);
+    await db.query("insert into public.locations (task_id, label, shoot_lat, shoot_lng) values ($1, 'x', 1, 2)", [
+      taskId,
+    ]);
+    const r = await db.query<{ heading_conflict: string }>(
+      "select heading_conflict from public.locations where task_id = $1",
+      [taskId],
+    );
+    expect(r.rows[0].heading_conflict).toBe("none");
+    await db.query("update public.locations set heading_conflict = 'unresolved' where task_id = $1", [taskId]);
+    await expect(
+      db.query("update public.locations set heading_conflict = 'ignored' where task_id = $1", [taskId]),
+    ).rejects.toThrow(/check/);
+    await as(BOB);
+    const upd = await db.query("update public.locations set heading_conflict = 'acknowledged' where task_id = $1", [
+      taskId,
+    ]);
+    expect(upd.affectedRows).toBe(0);
+  });
+
   it("purge expired Google content but keep the place ID and the user's position", async () => {
     const taskId = await createTask(BOB);
     await as(BOB);

@@ -13,7 +13,8 @@
       "difficulty": "T2",
       "moves": ["push", "pan"],
       "timeOfDay": "daytime",
-      "headingConflictFlagged": true
+      "headingConflictFlagged": true,
+      "stages": ["static", "push", "pan"]
     },
     "target": {
       "lat": 43.0729455,
@@ -33,7 +34,8 @@
       "totalDurationSec": 8,
       "difficulty": "T2",
       "moves": ["push", "pan"],
-      "timeOfDay": "daytime"
+      "timeOfDay": "daytime",
+      "stages": ["static", "push", "pan"]
     },
     "target": {
       "lat": 43.0729455,
@@ -51,7 +53,8 @@
     "expect": {
       "orientation": "horizontal",
       "totalDurationSec": 15,
-      "timeOfDay": "night"
+      "timeOfDay": "night",
+      "stages": []
     },
     "target": null
   },
