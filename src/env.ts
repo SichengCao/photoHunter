@@ -16,7 +16,11 @@ const ServerEnv = z.object({
   GOOGLE_MAPS_SERVER_KEY: optional,
   NEXT_PUBLIC_GOOGLE_MAPS_BROWSER_KEY: optional,
   NEXT_PUBLIC_GOOGLE_MAP_ID: optional,
-  AI_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(300_000).default(90_000),
+  // An empty value (as in .env.example) means "use the default", not 0.
+  AI_TIMEOUT_MS: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.coerce.number().int().min(5_000).max(300_000).default(90_000),
+  ),
 });
 
 export type ServerEnv = z.infer<typeof ServerEnv>;
