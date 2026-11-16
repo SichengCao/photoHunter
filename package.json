@@ -14,7 +14,8 @@
     "eval:plan": "tsx --env-file=.env.local scripts/eval-plan.mts",
     "db:migrate": "tsx --env-file=.env.local scripts/db-migrate.mts",
     "format": "prettier --write .",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "check": "npm run typecheck && npm run lint && npm test",
+    "bench:skill": "tsx --env-file=.env.local scripts/benchmark-skill.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
