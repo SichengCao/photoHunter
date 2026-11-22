@@ -82,9 +82,10 @@ const SpecDb = z.object({
   id: z.string(),
   task_id: z.string(),
   version: z.number(),
-  source: z.enum(["ai_interpret", "ai_plan", "user_edit"]),
+  source: z.enum(["ai_interpret", "ai_plan", "ai_shot", "user_edit", "restore"]),
   schema_version: z.number(),
   spec: z.unknown(),
+  revision: z.unknown().optional(),
   created_at: z.string(),
 });
 
@@ -117,6 +118,15 @@ const AiCallDb = z
   }));
 
 function fail(e: PostgrestError): never {
+  if (e.code === "P0003") {
+    throw new AppError(
+      "conflict",
+      "This plan was saved elsewhere since you opened it. Reload to see the latest version.",
+      {
+        reason: "version_conflict",
+      },
+    );
+  }
   // 42501 = insufficient privilege / RLS violation: indistinguishable from "not yours".
   if (e.code === "42501" || e.code === "P0002") throw new AppError("not_found", "Task not found.");
   throw new Error(`Database error ${e.code}: ${e.message}`);
@@ -155,6 +165,47 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
       return z.number().parse(data);
     },
 
+    async addSpecRevision(i) {
+      const { data, error } = await db.rpc("add_spec_revision", {
+        p_task_id: i.taskId,
+        p_base_version: i.baseVersion,
+        p_source: i.source,
+        p_schema_version: i.schemaVersion,
+        p_spec: i.spec,
+        p_revision: i.revision,
+        p_status: i.status,
+      });
+      if (error) fail(error);
+      return z.number().parse(data);
+    },
+
+    async listSpecVersions(taskId) {
+      const { data, error } = await db
+        .from("task_spec_versions")
+        .select("version,source,schema_version,revision,created_at")
+        .eq("task_id", taskId)
+        .order("version", { ascending: false });
+      if (error) fail(error);
+      return z
+        .array(
+          z.object({
+            version: z.number(),
+            source: z.enum(["ai_interpret", "ai_plan", "ai_shot", "user_edit", "restore"]),
+            schema_version: z.number(),
+            revision: z.unknown().optional(),
+            created_at: z.string(),
+          }),
+        )
+        .parse(data)
+        .map((r) => ({
+          version: r.version,
+          source: r.source,
+          schemaVersion: r.schema_version,
+          revision: r.revision ?? null,
+          createdAt: r.created_at,
+        }));
+    },
+
     async getTask(taskId) {
       const { data, error } = await db.from("tasks").select(TASK_COLS).eq("id", taskId).maybeSingle();
       if (error) fail(error);
@@ -179,7 +230,7 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
     async getSpecVersion(taskId, version) {
       const { data, error } = await db
         .from("task_spec_versions")
-        .select("id,task_id,version,source,schema_version,spec,created_at")
+        .select("id,task_id,version,source,schema_version,spec,revision,created_at")
         .eq("task_id", taskId)
         .eq("version", version)
         .maybeSingle();
@@ -193,6 +244,7 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
         source: r.source,
         schemaVersion: r.schema_version,
         spec: r.spec,
+        revision: r.revision ?? null,
         createdAt: r.created_at,
       };
     },

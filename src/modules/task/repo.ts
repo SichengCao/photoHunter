@@ -3,7 +3,7 @@ import type { TaskSpec } from "./spec";
 
 export const TASK_STATUSES = ["draft", "location_confirmed", "planned", "archived"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
-export type SpecSource = "ai_interpret" | "ai_plan" | "user_edit";
+export type SpecSource = "ai_interpret" | "ai_plan" | "ai_shot" | "user_edit" | "restore";
 
 export interface TaskRow {
   id: string;
@@ -28,8 +28,18 @@ export interface SpecVersionRow {
   version: number;
   source: SpecSource;
   schemaVersion: number;
-  /** Raw JSONB; validate with TaskSpec before use. */
+  /** Raw JSONB; read through normalizeSpec before use. */
   spec: unknown;
+  /** Raw revision metadata (null before M1); validate with Revision. */
+  revision: unknown;
+  createdAt: string;
+}
+
+export interface SpecVersionSummary {
+  version: number;
+  source: SpecSource;
+  schemaVersion: number;
+  revision: unknown;
   createdAt: string;
 }
 
@@ -122,6 +132,20 @@ export interface TaskRepo {
   listTasks(limit: number): Promise<TaskRow[]>;
   setStatus(taskId: string, status: TaskStatus): Promise<void>;
   getSpecVersion(taskId: string, version: number): Promise<SpecVersionRow | null>;
+  listSpecVersions(taskId: string): Promise<SpecVersionSummary[]>;
+  /**
+   * Writes a new version only if baseVersion is still current; otherwise throws a
+   * conflict (another tab or editor saved first). The spec JSON is stored as given.
+   */
+  addSpecRevision(input: {
+    taskId: string;
+    baseVersion: number;
+    source: SpecSource;
+    schemaVersion: number;
+    spec: unknown;
+    revision: unknown;
+    status: TaskStatus;
+  }): Promise<number>;
   upsertLocation(taskId: string, loc: LocationWrite): Promise<LocationRow>;
   getLocation(taskId: string): Promise<LocationRow | null>;
   /** Changes only the heading fields; the plan stays valid because shots carry no absolute heading. */

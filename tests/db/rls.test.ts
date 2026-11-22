@@ -161,6 +161,50 @@ describe("tasks and specs", () => {
   });
 });
 
+describe("spec revisions (migration 0004)", () => {
+  it("write on top of the current version only, with revision metadata", async () => {
+    const taskId = await createTask(ALICE);
+    await as(ALICE);
+    const rev = JSON.stringify({ source: "user_edit", baseVersion: 1 });
+    const v = await db.query<{ v: number }>(
+      "select public.add_spec_revision($1, 1, 'user_edit', 3, $2::jsonb, $3::jsonb, 'draft') as v",
+      [taskId, SPEC, rev],
+    );
+    expect(v.rows[0].v).toBe(2);
+    const row = await db.query<{ revision: { source: string } }>(
+      "select revision from public.task_spec_versions where task_id = $1 and version = 2",
+      [taskId],
+    );
+    expect(row.rows[0].revision.source).toBe("user_edit");
+
+    // A stale base (1, while 2 is current) is refused.
+    await expect(
+      db.query("select public.add_spec_revision($1, 1, 'ai_shot', 3, $2::jsonb, $3::jsonb, 'draft')", [
+        taskId,
+        SPEC,
+        rev,
+      ]),
+    ).rejects.toThrow(/version conflict/);
+    // The new enum values exist.
+    await db.query("select public.add_spec_revision($1, 2, 'restore', 3, $2::jsonb, $3::jsonb, 'draft')", [
+      taskId,
+      SPEC,
+      rev,
+    ]);
+  });
+
+  it("are refused for another buyer's task", async () => {
+    const taskId = await createTask(ALICE);
+    await as(BOB);
+    await expect(
+      db.query("select public.add_spec_revision($1, 1, 'user_edit', 3, $2::jsonb, '{}'::jsonb, 'draft')", [
+        taskId,
+        SPEC,
+      ]),
+    ).rejects.toThrow(/task not found/);
+  });
+});
+
 describe("locations", () => {
   it("are isolated and enforce the 30-day Google cache limit", async () => {
     const taskId = await createTask(ALICE);

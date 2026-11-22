@@ -16,8 +16,10 @@ import {
   type DirectionView,
   type PublishBlocker,
 } from "./direction";
+import { diffSpecs, summarize } from "./diff";
 import { ConfirmLocationInput, CreateTaskInput, ResolveLocationInput, detectLang } from "./inputs";
 import type { AiCallSummary, GoogleCache, LocationRow, TaskRepo, TaskRow } from "./repo";
+import { revision } from "./revision";
 import {
   SPEC_SCHEMA_VERSION,
   TaskSpec,
@@ -249,7 +251,18 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
 
   const plan = await deps.ai.planShots(ctx, { logger: deps.aiLogger, taskId });
   const spec = TaskSpec.parse(specWithPlan(current, plan, directionSnapshot(direction)));
-  const version = await deps.repo.addSpecVersion(taskId, "ai_plan", SPEC_SCHEMA_VERSION, spec, "planned");
+  const base = task.currentSpecVersion!;
+  const version = await deps.repo.addSpecRevision({
+    taskId,
+    baseVersion: base,
+    source: "ai_plan",
+    schemaVersion: SPEC_SCHEMA_VERSION,
+    spec,
+    revision: revision("ai_plan", base, {
+      summary: current.shots.length ? summarize(diffSpecs(current, spec)) : `Generated ${spec.shots.length}-shot plan`,
+    }),
+    status: "planned",
+  });
   return { version, spec };
 }
 

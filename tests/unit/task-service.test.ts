@@ -13,6 +13,9 @@ import {
   type TaskDeps,
 } from "@/modules/task/service";
 import { TaskSpec } from "@/modules/task/spec";
+import { applyEdit } from "@/modules/task/edits";
+import { revision } from "@/modules/task/revision";
+import { getVersion, listVersions, restoreVersion, saveRevision } from "@/modules/task/versions";
 import { interpretFixture, LUCKY_REQUEST, planFixture } from "../fixtures";
 
 // In-memory store shared by all users; each repo sees only its own user's rows, like RLS.
@@ -51,6 +54,7 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
         source: "ai_interpret",
         schemaVersion: 1,
         spec: structuredClone(i.spec),
+        revision: null,
         createdAt: now,
       });
       return id;
@@ -66,6 +70,7 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
         source,
         schemaVersion,
         spec: structuredClone(spec),
+        revision: null,
         createdAt: "",
       });
       t.currentSpecVersion = version;
@@ -74,6 +79,40 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
     },
     getTask: async (id) => mine(id),
     listTasks: async () => store.tasks.filter((t) => t.buyerId === userId),
+    async addSpecRevision(i) {
+      const t = mine(i.taskId);
+      if (!t) throw new AppError("not_found", "Task not found.");
+      // Same rule as add_spec_revision: only on top of the current version.
+      if (t.currentSpecVersion !== i.baseVersion)
+        throw new AppError("conflict", "version conflict", { reason: "version_conflict" });
+      const version = Math.max(...store.specs.filter((s) => s.taskId === i.taskId).map((s) => s.version)) + 1;
+      store.specs.push({
+        id: crypto.randomUUID(),
+        taskId: i.taskId,
+        version,
+        source: i.source,
+        schemaVersion: i.schemaVersion,
+        spec: structuredClone(i.spec),
+        revision: structuredClone(i.revision),
+        createdAt: "",
+      });
+      t.currentSpecVersion = version;
+      t.status = i.status;
+      return version;
+    },
+    listSpecVersions: async (taskId) =>
+      mine(taskId)
+        ? store.specs
+            .filter((s) => s.taskId === taskId)
+            .sort((a, b) => b.version - a.version)
+            .map((s) => ({
+              version: s.version,
+              source: s.source,
+              schemaVersion: s.schemaVersion,
+              revision: s.revision,
+              createdAt: s.createdAt,
+            }))
+        : [],
     async setStatus(id, status) {
       const t = mine(id);
       if (t) t.status = status;
@@ -520,6 +559,132 @@ describe("spec version history", () => {
     expect(version).toBe(2);
     expect(spec.schemaVersion).toBe(3);
     expect(JSON.stringify(store.specs[0].spec)).toBe(frozen);
+  });
+});
+
+describe("versions: save, compare, restore (M1a)", () => {
+  async function plannedTask() {
+    const { taskId } = await createTaskFromRequest(deps("alice"), { requestText: LUCKY_REQUEST });
+    await confirmLocation(deps("alice"), taskId, { ...SHOOT, shootHeadingDeg: 0, googlePlace: LUCKY });
+    await generatePlan(deps("alice"), taskId); // v2
+    const v2 = (await getVersion(deps("alice"), taskId, 2)).spec;
+    return { taskId, v2 };
+  }
+
+  it("records revision metadata on the generated plan", async () => {
+    const { taskId } = await plannedTask();
+    const [v2] = await listVersions(deps("alice"), taskId);
+    expect(v2).toMatchObject({ version: 2, source: "ai_plan", revision: { source: "ai_plan", baseVersion: 1 } });
+    expect(v2.revision?.summary).toMatch(/Generated 3-shot plan/);
+  });
+
+  it("saves manual edits as a new version and leaves earlier versions byte-for-byte unchanged", async () => {
+    const { taskId, v2 } = await plannedTask();
+    const before = JSON.stringify(store.specs);
+    const edited = applyEdit(v2, { kind: "updateShot", shotId: "s3", patch: { instructions: ["Pan left slowly"] } });
+    const saved = await saveRevision(deps("alice"), taskId, {
+      baseVersion: 2,
+      spec: edited,
+      revision: revision("user_edit", 2, { summary: "Edited s3" }),
+    });
+    expect(saved.version).toBe(3);
+    expect(JSON.stringify(store.specs.slice(0, 2))).toBe(JSON.stringify(JSON.parse(before)));
+    const v3 = await getVersion(deps("alice"), taskId, 3);
+    expect(v3).toMatchObject({ current: true, revision: { source: "user_edit", summary: "Edited s3" } });
+    expect(v3.spec.shots[2].instructions).toEqual(["Pan left slowly"]);
+  });
+
+  it("refuses to save on top of a stale version", async () => {
+    const { taskId, v2 } = await plannedTask();
+    await saveRevision(deps("alice"), taskId, { baseVersion: 2, spec: v2, revision: revision("user_edit", 2) });
+    const err = await saveRevision(deps("alice"), taskId, {
+      baseVersion: 2,
+      spec: v2,
+      revision: revision("user_edit", 2),
+    }).catch((e) => e);
+    expect(err).toMatchObject({ code: "conflict", details: { reason: "version_conflict" } });
+  });
+
+  it("asks for confirmation of constraint changes, then saves them with the acknowledgement recorded", async () => {
+    const { taskId, v2 } = await plannedTask();
+    const longer = applyEdit(v2, { kind: "setDeliverable", patch: { totalDurationSec: 10 } });
+    const err = await saveRevision(deps("alice"), taskId, {
+      baseVersion: 2,
+      spec: longer,
+      revision: revision("user_edit", 2),
+    }).catch((e) => e);
+    expect(err).toMatchObject({ code: "conflict", details: { reason: "needs_acknowledgement" } });
+    const ids = (err.details.issues as { id: string }[]).map((i) => i.id);
+    expect(ids).toEqual(expect.arrayContaining(["constraint_changed::totalDurationSec", "duration_mismatch::"]));
+
+    const ok = await saveRevision(deps("alice"), taskId, {
+      baseVersion: 2,
+      spec: longer,
+      revision: revision("user_edit", 2, { acknowledgedWarnings: ids }),
+    });
+    expect((await getVersion(deps("alice"), taskId, ok.version)).revision?.acknowledgedWarnings).toEqual(ids);
+  });
+
+  it("rejects invalid specs and sources a client may not write", async () => {
+    const { taskId, v2 } = await plannedTask();
+    const broken = applyEdit(v2, { kind: "updateMovement", shotId: "s2", patch: { endFraming: "wide" } });
+    expect(
+      await codeOf(
+        saveRevision(deps("alice"), taskId, { baseVersion: 2, spec: broken, revision: revision("user_edit", 2) }),
+      ),
+    ).toBe("invalid_input");
+    expect(
+      await codeOf(
+        saveRevision(deps("alice"), taskId, { baseVersion: 2, spec: v2, revision: revision("ai_interpret", 2) }),
+      ),
+    ).toBe("invalid_input");
+    expect(
+      await codeOf(
+        saveRevision(deps("alice"), taskId, { baseVersion: 2, spec: v2, revision: revision("user_edit", 1) }),
+      ),
+    ).toBe("invalid_input");
+  });
+
+  it("stores AI revisions with their instruction and target shot", async () => {
+    const { taskId, v2 } = await plannedTask();
+    const alt = applyEdit(v2, {
+      kind: "updateShot",
+      shotId: "s2",
+      patch: { instructions: ["Walk very slowly toward the door"] },
+    });
+    const saved = await saveRevision(deps("alice"), taskId, {
+      baseVersion: 2,
+      spec: alt,
+      revision: revision("ai_shot", 2, { instruction: "slower push", targetShotId: "s2", summary: "Slower push" }),
+    });
+    const v = await getVersion(deps("alice"), taskId, saved.version);
+    expect(v.revision).toMatchObject({ source: "ai_shot", instruction: "slower push", targetShotId: "s2" });
+  });
+
+  it("restores an old version as a new version, copying its stored content exactly", async () => {
+    const { taskId, v2 } = await plannedTask();
+    await saveRevision(deps("alice"), taskId, {
+      baseVersion: 2,
+      spec: applyEdit(v2, { kind: "deleteShot", shotId: "s3" }),
+      revision: revision("user_edit", 2, { acknowledgedWarnings: ["stage_missing::2", "duration_mismatch::"] }),
+    });
+    const r = await restoreVersion(deps("alice"), taskId, { version: 2, baseVersion: 3 });
+    expect(r.version).toBe(4);
+    expect(store.specs.find((x) => x.version === 4)?.spec).toEqual(store.specs.find((x) => x.version === 2)?.spec);
+    const v4 = await getVersion(deps("alice"), taskId, 4);
+    expect(v4.revision).toMatchObject({ source: "restore", restoredFrom: 2, baseVersion: 3 });
+    expect(v4.spec.shots).toHaveLength(3);
+    expect(await codeOf(restoreVersion(deps("alice"), taskId, { version: 2, baseVersion: 3 }))).toBe("conflict");
+  });
+
+  it("keeps another buyer out of every version operation", async () => {
+    const { taskId, v2 } = await plannedTask();
+    expect(await codeOf(listVersions(deps("bob"), taskId))).toBe("not_found");
+    expect(await codeOf(getVersion(deps("bob"), taskId, 2))).toBe("not_found");
+    expect(
+      await codeOf(saveRevision(deps("bob"), taskId, { baseVersion: 2, spec: v2, revision: revision("user_edit", 2) })),
+    ).toBe("not_found");
+    expect(await codeOf(restoreVersion(deps("bob"), taskId, { version: 1, baseVersion: 2 }))).toBe("not_found");
   });
 });
 

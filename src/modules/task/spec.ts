@@ -56,7 +56,7 @@ const DeliverableLegacy = Deliverable.extend({
   colorProfile: z.enum(["standard", "log"]),
 });
 
-const ALLOWED_DIRECTIONS: Record<(typeof MOVE_TYPES)[number], readonly (typeof DIRECTIONS)[number][]> = {
+export const ALLOWED_DIRECTIONS: Record<(typeof MOVE_TYPES)[number], readonly (typeof DIRECTIONS)[number][]> = {
   static: ["none"],
   push: ["forward"],
   pull: ["backward"],
