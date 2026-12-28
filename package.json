@@ -15,7 +15,9 @@
     "db:migrate": "tsx --env-file=.env.local scripts/db-migrate.mts",
     "format": "prettier --write .",
     "check": "npm run typecheck && npm run lint && npm test",
-    "bench:skill": "tsx --env-file=.env.local scripts/benchmark-skill.mts"
+    "bench:skill": "tsx --env-file=.env.local scripts/benchmark-skill.mts",
+    "browser:login": "tsx tests/browser/login.mts",
+    "test:browser": "tsx tests/browser/run.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
@@ -36,6 +38,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "playwright-core": "^1.65.1",
     "postgres": "^4.1.1",
     "prettier": "^3.10.1",
     "tsx": "^4.23.15",

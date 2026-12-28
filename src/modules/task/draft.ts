@@ -16,6 +16,8 @@ export interface Proposal {
   changes: Change[];
   /** For ai_shot: the change reaches beyond the selected shot (length, order, handovers). */
   affectsSequence: boolean;
+  /** Why (from shotChangeAffectsSequence), shown to the buyer. */
+  sequenceReasons?: string[];
   issues: Issue[];
 }
 

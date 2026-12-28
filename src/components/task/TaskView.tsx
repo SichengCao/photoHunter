@@ -6,8 +6,7 @@ import type { TaskDetail } from "@/modules/task/service";
 import { AiUsage } from "./AiUsage";
 import { LocationPicker } from "./LocationPicker";
 import { LocationSummary } from "./LocationSummary";
-import { PlanSection } from "./PlanSection";
-import { SpecSummary } from "./SpecSummary";
+import { Workspace } from "@/components/editor/Workspace";
 
 export function TaskView({ id }: { id: string }) {
   const { t } = useI18n();
@@ -44,6 +43,28 @@ export function TaskView({ id }: { id: string }) {
 
   const { task, spec, location } = detail;
   const showPicker = !location || editingLocation;
+  const locationNode = showPicker ? (
+    <LocationPicker
+      taskId={task.id}
+      initialQuery={spec?.locationQuery ?? ""}
+      initialLabel={location?.label ?? spec?.locationQuery ?? ""}
+      orientation={spec?.deliverable.orientation ?? "vertical"}
+      onConfirmed={async () => {
+        setEditingLocation(false);
+        await load();
+      }}
+      onCancel={location ? () => setEditingLocation(false) : undefined}
+    />
+  ) : (
+    <LocationSummary
+      taskId={task.id}
+      location={location}
+      direction={detail.direction}
+      onResolved={load}
+      orientation={spec?.deliverable.orientation ?? "vertical"}
+      onChange={() => setEditingLocation(true)}
+    />
+  );
 
   return (
     <div className="wrap">
@@ -67,39 +88,10 @@ export function TaskView({ id }: { id: string }) {
         <p style={{ whiteSpace: "pre-wrap" }}>{task.requestText}</p>
       </section>
 
-      {spec && <SpecSummary spec={spec} />}
-
-      {showPicker ? (
-        <LocationPicker
-          taskId={task.id}
-          initialQuery={spec?.locationQuery ?? ""}
-          initialLabel={location?.label ?? spec?.locationQuery ?? ""}
-          orientation={spec?.deliverable.orientation ?? "vertical"}
-          onConfirmed={async () => {
-            setEditingLocation(false);
-            await load();
-          }}
-          onCancel={location ? () => setEditingLocation(false) : undefined}
-        />
+      {spec ? (
+        <Workspace key={task.currentSpecVersion} detail={{ ...detail, spec }} location={locationNode} onReload={load} />
       ) : (
-        <LocationSummary
-          taskId={task.id}
-          location={location}
-          direction={detail.direction}
-          onResolved={load}
-          orientation={spec?.deliverable.orientation ?? "vertical"}
-          onChange={() => setEditingLocation(true)}
-        />
-      )}
-
-      {spec && (
-        <PlanSection
-          task={task}
-          spec={spec}
-          hasLocation={Boolean(location)}
-          direction={detail.direction}
-          onPlanned={load}
-        />
+        locationNode
       )}
 
       {detail.publishBlockers.length > 0 && (

@@ -27,7 +27,8 @@ export type IssueCode =
   | "constraint_changed"
   | "differs_from_original"
   | "mandatory_limit"
-  | "technical_protected";
+  | "technical_protected"
+  | "instructions_review";
 
 export interface Issue {
   /** Stable across re-validation of the same problem, so acknowledgements can refer to it. */
@@ -168,6 +169,20 @@ export function validateSpec(spec: TaskSpec, ctx: ValidationContext): Issue[] {
             `${field}:${item}`,
           );
         }
+      }
+    }
+  }
+
+  // Instructions are free text: when the move changes but the text does not, it may still
+  // describe the old move. The buyer reviews it; it is never rewritten automatically.
+  if (ctx.base) {
+    const before = new Map(ctx.base.shots.map((s) => [s.id, s]));
+    for (const s of spec.shots) {
+      const b = before.get(s.id);
+      if (!b) continue;
+      const moved = b.movement.type !== s.movement.type || b.movement.direction !== s.movement.direction;
+      if (moved && JSON.stringify(b.instructions) === JSON.stringify(s.instructions)) {
+        add({ severity: "warning", code: "instructions_review", shotId: s.id, params: { from: b.movement.type, to: s.movement.type } });
       }
     }
   }

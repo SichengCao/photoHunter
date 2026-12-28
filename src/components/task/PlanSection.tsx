@@ -1,25 +1,28 @@
 "use client";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api, errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
-import { compass, previewOrientation } from "@/modules/storyboard/geo";
+import { compass } from "@/modules/storyboard/geo";
 import type { DirectionView } from "@/modules/task/direction";
 import type { TaskRow } from "@/modules/task/repo";
 import type { TaskSpec } from "@/modules/task/spec";
 import { deliverableChecks, type DeliverableCheck } from "@/modules/task/deliverable-checks";
 import { isMandatory } from "@/modules/task/spec";
 import { TECHNICAL_STANDARD, TECHNICAL_STANDARD_VERSION } from "@/modules/task/standards";
-import { ShotCard } from "./ShotCard";
 
 interface Props {
   task: TaskRow;
   spec: TaskSpec;
   hasLocation: boolean;
   direction: DirectionView | null;
+  /** Unsaved edits: generating a plan would replace the version they are based on. */
+  dirty: boolean;
   onPlanned: () => void | Promise<void>;
+  /** The shot editor (rendered where the plan's shots go). */
+  children?: ReactNode;
 }
 
-export function PlanSection({ task, spec, hasLocation, direction, onPlanned }: Props) {
+export function PlanSection({ task, spec, hasLocation, direction, dirty, onPlanned, children }: Props) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +52,13 @@ export function PlanSection({ task, spec, hasLocation, direction, onPlanned }: P
       <div className="row spread">
         <h2>{t("plan.title")}</h2>
         {canPlan && (
-          <button type="button" className={`btn ${planned ? "" : "primary"}`} onClick={generate} disabled={busy}>
+          <button
+            type="button"
+            className={`btn ${planned ? "" : "primary"}`}
+            onClick={generate}
+            disabled={busy || dirty}
+            title={dirty ? t("ed.generateDirty") : undefined}
+          >
             {busy && <span className="spinner" aria-hidden />}
             {planned ? t("plan.regenerate") : t("plan.generate")}
           </button>
@@ -70,16 +79,7 @@ export function PlanSection({ task, spec, hasLocation, direction, onPlanned }: P
           </p>
           {direction && <DirectionLine d={direction} />}
           {spec.deliverable.orientation === null && <p className="note warn">{t("plan.orientationPreview")}</p>}
-          {spec.shots.map((shot, i) => (
-            <ShotCard
-              key={shot.id}
-              shot={shot}
-              index={i}
-              orientation={previewOrientation(spec.deliverable.orientation)}
-              direction={direction}
-              stage={shot.stage !== null ? (spec.sequence[shot.stage] ?? null) : null}
-            />
-          ))}
+          {children}
           <WholeVideoChecks checks={deliverableChecks(spec)} />
           <TechnicalStandard />
           {spec.planNotes.length > 0 && (

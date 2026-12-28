@@ -145,6 +145,10 @@ describe("validation after edits (nothing is fixed silently)", () => {
     const issues = codes(validateSpec(fixed, ctx(base)));
     expect(issues).not.toContain("error:direction_mismatch@s2");
     expect(issues).toContain("warning:stage_movement@s2"); // stage 2 asked for a push
+    expect(issues).toContain("warning:instructions_review@s2"); // the text still describes a push
+
+    const rewritten = apply(fixed, { kind: "updateShot", shotId: "s2", patch: { instructions: ["Pan right slowly across the facade"] } });
+    expect(codes(validateSpec(rewritten, ctx(base)))).not.toContain("warning:instructions_review@s2");
   });
 
   it("a push that does not tighten is an error with a suggested fix, never auto-corrected", () => {
