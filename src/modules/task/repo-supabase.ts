@@ -46,6 +46,7 @@ const LocationDb = z
   .object({
     id: z.string(),
     task_id: z.string(),
+    revision: z.number().int().positive(),
     label: z.string(),
     shoot_lat: z.number(),
     shoot_lng: z.number(),
@@ -63,6 +64,7 @@ const LocationDb = z
   .transform((r): LocationRow => ({
     id: r.id,
     taskId: r.task_id,
+    revision: r.revision,
     label: r.label,
     shootLat: r.shoot_lat,
     shootLng: r.shoot_lng,
@@ -85,6 +87,7 @@ const SpecDb = z.object({
   source: z.enum(["ai_interpret", "ai_plan", "ai_shot", "user_edit", "restore"]),
   schema_version: z.number(),
   spec: z.unknown(),
+  location_revision: z.number().int().positive().nullable(),
   revision: z.unknown().optional(),
   created_at: z.string(),
 });
@@ -127,6 +130,9 @@ function fail(e: PostgrestError): never {
       },
     );
   }
+  if (e.code === "P0004") throw new AppError("conflict", "This task is archived.");
+  if (e.code === "P0005")
+    throw new AppError("conflict", "The location changed. Reload before continuing.", { reason: "location_conflict" });
   // 42501 = insufficient privilege / RLS violation: indistinguishable from "not yours".
   if (e.code === "42501" || e.code === "P0002") throw new AppError("not_found", "Task not found.");
   throw new Error(`Database error ${e.code}: ${e.message}`);
@@ -135,46 +141,17 @@ function fail(e: PostgrestError): never {
 const TASK_COLS =
   "id,buyer_id,status,title,request_text,request_lang,difficulty,orientation,total_duration_sec,current_spec_version,safety_verdict,safety_reason,created_at,updated_at";
 const LOC_COLS =
-  "id,task_id,label,shoot_lat,shoot_lng,shoot_heading_deg,user_notes,google_place_id,google_cache,google_cached_until,heading_conflict,heading_conflict_resolved_at,near_place,near_place_confirmed_at,confirmed_at";
+  "id,task_id,label,shoot_lat,shoot_lng,shoot_heading_deg,user_notes,google_place_id,google_cache,google_cached_until,heading_conflict,heading_conflict_resolved_at,near_place,near_place_confirmed_at,confirmed_at,revision";
 
-export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
+export function supabaseTaskRepo(db: SupabaseClient, writer: () => SupabaseClient, actor: string): TaskRepo {
   return {
     async createTaskWithSpec(i) {
-      const { data, error } = await db.rpc("create_task_with_spec", {
-        p_title: i.title,
-        p_request_text: i.requestText,
-        p_request_lang: i.requestLang,
-        p_safety_verdict: i.safetyVerdict,
-        p_safety_reason: i.safetyReason,
-        p_schema_version: i.schemaVersion,
-        p_spec: i.spec,
-      });
+      const { data, error } = await writer().rpc("server_create_task", { p_actor: actor, p_input: i });
       if (error) fail(error);
       return z.string().parse(data);
     },
-
-    async addSpecVersion(taskId, source, schemaVersion, spec, status) {
-      const { data, error } = await db.rpc("add_spec_version", {
-        p_task_id: taskId,
-        p_source: source,
-        p_schema_version: schemaVersion,
-        p_spec: spec,
-        p_status: status,
-      });
-      if (error) fail(error);
-      return z.number().parse(data);
-    },
-
     async addSpecRevision(i) {
-      const { data, error } = await db.rpc("add_spec_revision", {
-        p_task_id: i.taskId,
-        p_base_version: i.baseVersion,
-        p_source: i.source,
-        p_schema_version: i.schemaVersion,
-        p_spec: i.spec,
-        p_revision: i.revision,
-        p_status: i.status,
-      });
+      const { data, error } = await writer().rpc("server_save_revision", { p_actor: actor, p_input: i });
       if (error) fail(error);
       return z.number().parse(data);
     },
@@ -222,15 +199,10 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
       return z.array(TaskDb).parse(data);
     },
 
-    async setStatus(taskId, status) {
-      const { error } = await db.from("tasks").update({ status }).eq("id", taskId);
-      if (error) fail(error);
-    },
-
     async getSpecVersion(taskId, version) {
       const { data, error } = await db
         .from("task_spec_versions")
-        .select("id,task_id,version,source,schema_version,spec,revision,created_at")
+        .select("id,task_id,version,source,schema_version,spec,revision,location_revision,created_at")
         .eq("task_id", taskId)
         .eq("version", version)
         .maybeSingle();
@@ -244,34 +216,19 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
         source: r.source,
         schemaVersion: r.schema_version,
         spec: r.spec,
+        locationRevision: r.location_revision,
         revision: r.revision ?? null,
         createdAt: r.created_at,
       };
     },
 
     async upsertLocation(taskId, l) {
-      const { data, error } = await db
-        .from("locations")
-        .upsert(
-          {
-            task_id: taskId,
-            label: l.label,
-            shoot_lat: l.shootLat,
-            shoot_lng: l.shootLng,
-            shoot_heading_deg: l.shootHeadingDeg,
-            user_notes: l.userNotes,
-            google_place_id: l.googlePlaceId,
-            google_cache: l.googleCache,
-            google_cached_until: l.googleCachedUntil,
-            heading_conflict: l.headingConflict,
-            heading_conflict_resolved_at: l.headingConflict === "acknowledged" ? new Date().toISOString() : null,
-            near_place: l.nearPlace,
-            near_place_confirmed_at: l.nearPlaceConfirmedAt,
-            confirmed_at: new Date().toISOString(),
-          },
-          { onConflict: "task_id" },
-        )
-        .select(LOC_COLS)
+      const { data, error } = await writer()
+        .rpc("server_confirm_location", {
+          p_actor: actor,
+          p_task: taskId,
+          p_location: l,
+        })
         .single();
       if (error) fail(error);
       return LocationDb.parse(data);
@@ -283,35 +240,28 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
       return data ? LocationDb.parse(data) : null;
     },
 
-    async updateHeading(taskId, h) {
-      const { data, error } = await db
-        .from("locations")
-        .update({
-          shoot_heading_deg: h.shootHeadingDeg,
-          heading_conflict: h.headingConflict,
-          heading_conflict_resolved_at: h.headingConflictResolvedAt,
+    async updateHeading(taskId, locationRevision, h) {
+      const { data, error } = await writer()
+        .rpc("server_resolve_location", {
+          p_actor: actor,
+          p_task: taskId,
+          p_revision: locationRevision,
+          p_patch: h,
         })
-        .eq("task_id", taskId)
-        .select(LOC_COLS)
         .single();
-      if (error) {
-        if (error.code === "PGRST116") throw new AppError("not_found", "Location not found.");
-        fail(error);
-      }
+      if (error) fail(error);
       return LocationDb.parse(data);
     },
-
-    async confirmNearPlace(taskId, at) {
-      const { data, error } = await db
-        .from("locations")
-        .update({ near_place_confirmed_at: at })
-        .eq("task_id", taskId)
-        .select(LOC_COLS)
+    async confirmNearPlace(taskId, locationRevision, at) {
+      const { data, error } = await writer()
+        .rpc("server_resolve_location", {
+          p_actor: actor,
+          p_task: taskId,
+          p_revision: locationRevision,
+          p_patch: { nearPlaceConfirmedAt: at },
+        })
         .single();
-      if (error) {
-        if (error.code === "PGRST116") throw new AppError("not_found", "Location not found.");
-        fail(error);
-      }
+      if (error) fail(error);
       return LocationDb.parse(data);
     },
 
@@ -329,30 +279,33 @@ export function supabaseTaskRepo(db: SupabaseClient): TaskRepo {
   };
 }
 
-/** Writes each AI call to ai_calls as the signed-in user (and to the server log). */
-export function supabaseAiLogger(db: SupabaseClient): AiLogger {
+/** Server-only log writes, attributed to the verified user (also copied to the server log). */
+export function supabaseAiLogger(writer: () => SupabaseClient, actor: string): AiLogger {
   return {
     async log(r: AiCallRecord) {
       consoleLine(r);
-      const { error } = await db.from("ai_calls").insert({
-        task_id: r.taskId,
-        operation: r.operation,
-        model: r.model,
-        served_model: r.servedModel,
-        prompt_version: r.promptVersion,
-        attempt: r.attempt,
-        status: r.status,
-        stop_reason: r.stopReason,
-        input_tokens: r.inputTokens,
-        output_tokens: r.outputTokens,
-        cache_read_tokens: r.cacheReadTokens,
-        cache_write_tokens: r.cacheWriteTokens,
-        reasoning_tokens: r.reasoningTokens,
-        estimated_cost_usd: r.estimatedCostUsd,
-        latency_ms: Math.round(r.latencyMs),
-        request_id: r.requestId,
-        error_message: r.errorMessage,
-      });
+      const { error } = await writer()
+        .from("ai_calls")
+        .insert({
+          user_id: actor,
+          task_id: r.taskId,
+          operation: r.operation,
+          model: r.model,
+          served_model: r.servedModel,
+          prompt_version: r.promptVersion,
+          attempt: r.attempt,
+          status: r.status,
+          stop_reason: r.stopReason,
+          input_tokens: r.inputTokens,
+          output_tokens: r.outputTokens,
+          cache_read_tokens: r.cacheReadTokens,
+          cache_write_tokens: r.cacheWriteTokens,
+          reasoning_tokens: r.reasoningTokens,
+          estimated_cost_usd: r.estimatedCostUsd,
+          latency_ms: Math.round(r.latencyMs),
+          request_id: r.requestId,
+          error_message: r.errorMessage,
+        });
       if (error) throw new Error(`ai_calls insert failed: ${error.message}`);
     },
   };

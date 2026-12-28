@@ -1,292 +1,313 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, afterAll, describe, expect, it } from "vitest";
 
-// Runs the real migration in an embedded Postgres with a minimal Supabase shim, then checks
-// the RLS policies and column privileges as different users.
-const root = path.resolve(__dirname, "../..");
-const read = (p: string) => fs.readFileSync(path.join(root, p), "utf8");
-
-const ALICE = "00000000-0000-0000-0000-00000000000a"; // buyer
-const BOB = "00000000-0000-0000-0000-00000000000b"; // buyer
-const CARA = "00000000-0000-0000-0000-00000000000c"; // creator
-const ADAM = "00000000-0000-0000-0000-0000000000ad"; // admin
-
-const SPEC = JSON.stringify({
+const root = path.resolve(import.meta.dirname, "../..");
+const ALICE = "00000000-0000-0000-0000-00000000000a";
+const BOB = "00000000-0000-0000-0000-00000000000b";
+const CARA = "00000000-0000-0000-0000-00000000000c";
+const ADMIN = "00000000-0000-0000-0000-0000000000ad";
+const spec = {
+  title: "Lucky",
   difficulty: "T2",
   deliverable: { orientation: "vertical", totalDurationSec: 8 },
+  shots: [{ id: "s1" }],
+};
+const input = {
   title: "Lucky",
-});
-
+  requestText: "An eight second video of Lucky",
+  requestLang: "en",
+  safetyVerdict: "allow",
+  schemaVersion: 3,
+  spec,
+};
+const location = {
+  label: "Lucky",
+  shootLat: 43.07,
+  shootLng: -89.39,
+  shootHeadingDeg: null,
+  userNotes: null,
+  googlePlaceId: "ChIJx",
+  googleCache: null,
+  googleCachedUntil: null,
+  headingConflict: "none",
+  nearPlace: false,
+  nearPlaceConfirmedAt: null,
+};
 let db: PGlite;
-
-async function as(user: string | null) {
+async function role(who: string) {
   await db.exec("reset role");
-  if (user === null) {
-    await db.exec("set role anon");
-    await db.query("select set_config('request.jwt.claims', '', false)");
+  if (who === "service_role" || who === "anon") {
+    await db.exec(`set role ${who}`);
+    await db.query("select set_config('request.jwt.claims', '{}', false)");
   } else {
     await db.exec("set role authenticated");
-    await db.query("select set_config('request.jwt.claims', $1, false)", [
-      JSON.stringify({ sub: user, role: "authenticated" }),
-    ]);
+    await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ sub: who })]);
   }
 }
-
-async function asSuperuser() {
-  await db.exec("reset role");
+async function create(actor = ALICE) {
+  await role("service_role");
+  return (await db.query<{ id: string }>("select public.server_create_task($1,$2) as id", [actor, input])).rows[0].id;
 }
-
-async function count(sql: string, params: unknown[] = []) {
-  const r = await db.query<{ n: number }>(`select count(*)::int as n from (${sql}) x`, params);
-  return r.rows[0].n;
+async function confirm(taskId: string, actor = ALICE, data = location) {
+  await role("service_role");
+  return (
+    await db.query<{ revision: number }>("select * from public.server_confirm_location($1,$2,$3)", [
+      actor,
+      taskId,
+      data,
+    ])
+  ).rows[0];
 }
-
-async function createTask(user: string) {
-  await as(user);
-  const r = await db.query<{ id: string }>(
-    "select public.create_task_with_spec('Lucky push-in', 'An 8 second vertical clip of the Lucky entrance', 'en', 'allow', null, 1, $1::jsonb) as id",
-    [SPEC],
-  );
-  return r.rows[0].id;
+async function save(taskId: string, baseVersion: number, overrides: Record<string, unknown> = {}, actor = ALICE) {
+  await role("service_role");
+  return (
+    await db.query<{ v: number }>("select public.server_save_revision($1,$2) as v", [
+      actor,
+      {
+        taskId,
+        baseVersion,
+        source: "ai_plan",
+        schemaVersion: 3,
+        spec,
+        revision: { source: "ai_plan", baseVersion },
+        locationRevision: 1,
+        requireCurrentLocation: true,
+        ...overrides,
+      },
+    ])
+  ).rows[0].v;
 }
-
+async function status(id: string) {
+  await role(ALICE);
+  return (
+    await db.query<{ status: string; current_spec_version: number }>(
+      "select status,current_spec_version from public.tasks where id=$1",
+      [id],
+    )
+  ).rows[0];
+}
 beforeAll(async () => {
   db = new PGlite();
-  await db.exec(read("tests/db/supabase-shim.sql"));
-  for (const f of fs.readdirSync(path.join(root, "supabase/migrations")).sort()) {
-    await db.exec(read(`supabase/migrations/${f}`));
-  }
-  await db.exec(`insert into auth.users (id) values ('${ALICE}'), ('${BOB}'), ('${CARA}'), ('${ADAM}')`);
-  await db.exec(`update public.profiles set role = 'creator' where id = '${CARA}'`);
-  await db.exec(`update public.profiles set role = 'admin' where id = '${ADAM}'`);
+  await db.exec(fs.readFileSync(path.join(root, "tests/db/supabase-shim.sql"), "utf8"));
+  for (const file of fs.readdirSync(path.join(root, "supabase/migrations")).sort())
+    await db.exec(fs.readFileSync(path.join(root, "supabase/migrations", file), "utf8"));
+  for (const id of [ALICE, BOB, CARA, ADMIN]) await db.query("insert into auth.users(id) values($1)", [id]);
+  await db.query("update public.profiles set role='creator' where id=$1", [CARA]);
+  await db.query("update public.profiles set role='admin' where id=$1", [ADMIN]);
+});
+afterAll(async () => {
+  await db.close();
 });
 
-describe("profiles", () => {
-  it("are created for new auth users", async () => {
-    await asSuperuser();
-    expect(await count("select * from public.profiles")).toBe(4);
-  });
-
-  it("let users edit their name but not their role", async () => {
-    await as(BOB);
-    await db.query("update public.profiles set display_name = 'Bob' where id = $1", [BOB]);
-    await expect(db.query("update public.profiles set role = 'admin' where id = $1", [BOB])).rejects.toThrow(
-      /permission denied/,
-    );
-    expect(await count("select * from public.profiles")).toBe(1); // only their own
-  });
-});
-
-describe("tasks and specs", () => {
-  it("isolate one buyer's data from another", async () => {
-    const taskId = await createTask(ALICE);
-
-    await as(ALICE);
-    expect(await count("select * from public.tasks where id = $1", [taskId])).toBe(1);
-    expect(await count("select * from public.task_spec_versions where task_id = $1", [taskId])).toBe(1);
-
-    await as(BOB);
-    expect(await count("select * from public.tasks where id = $1", [taskId])).toBe(0);
-    expect(await count("select * from public.task_spec_versions where task_id = $1", [taskId])).toBe(0);
-
-    const upd = await db.query("update public.tasks set title = 'hijacked' where id = $1", [taskId]);
-    expect(upd.affectedRows).toBe(0);
-    await expect(
-      db.query(
-        "insert into public.task_spec_versions (task_id, version, source, schema_version, spec) values ($1, 9, 'user_edit', 1, '{}')",
-        [taskId],
-      ),
-    ).rejects.toThrow(/row-level security/);
-    await expect(
-      db.query("select public.add_spec_version($1, 'user_edit', 1, $2::jsonb, 'planned')", [taskId, SPEC]),
-    ).rejects.toThrow();
-
-    await as(ALICE);
-    const t = await db.query<{ title: string }>("select title from public.tasks where id = $1", [taskId]);
-    expect(t.rows[0].title).toBe("Lucky push-in");
-  });
-
-  it("number spec versions consecutively and keep them immutable", async () => {
-    const taskId = await createTask(ALICE);
-    await as(ALICE);
-    const v = await db.query<{ v: number }>(
-      "select public.add_spec_version($1, 'ai_plan', 1, $2::jsonb, 'planned') as v",
-      [taskId, SPEC],
-    );
-    expect(v.rows[0].v).toBe(2);
-    const task = await db.query<{ status: string; current_spec_version: number }>(
-      "select status, current_spec_version from public.tasks where id = $1",
-      [taskId],
-    );
-    expect(task.rows[0]).toEqual({ status: "planned", current_spec_version: 2 });
-
-    await expect(
-      db.query("update public.task_spec_versions set spec = '{}' where task_id = $1", [taskId]),
-    ).rejects.toThrow(/permission denied/);
-    await asSuperuser();
-    await expect(
-      db.query("update public.task_spec_versions set spec = '{}' where task_id = $1", [taskId]),
-    ).rejects.toThrow(/immutable/);
-  });
-
-  it("do not let buyers clear their own safety verdict", async () => {
-    const taskId = await createTask(ALICE);
-    await as(ALICE);
-    await expect(db.query("update public.tasks set safety_verdict = 'allow' where id = $1", [taskId])).rejects.toThrow(
+describe("current database access boundary", () => {
+  it("keeps self-service profile updates but denies role changes", async () => {
+    await role(ALICE);
+    await db.query("update public.profiles set display_name='Alice' where id=$1", [ALICE]);
+    await expect(db.query("update public.profiles set role='admin' where id=$1", [ALICE])).rejects.toThrow(
       /permission denied/,
     );
   });
-
-  it("can only be created by buyers and admins", async () => {
-    await as(CARA);
-    await expect(
-      db.query("select public.create_task_with_spec('t', 'a long enough request', 'en', 'allow', null, 1, $1::jsonb)", [
-        SPEC,
-      ]),
-    ).rejects.toThrow(/row-level security/);
-    expect(await createTask(ADAM)).toMatch(/^[0-9a-f-]{36}$/);
-  });
-
-  it("are visible to admins", async () => {
-    await as(ADAM);
-    expect(await count("select * from public.tasks")).toBeGreaterThanOrEqual(3);
-  });
-
-  it("are invisible to anonymous visitors", async () => {
-    await as(null);
+  it("restricts creation to buyers/admins and reads to owner/admin", async () => {
+    await expect(create(CARA)).rejects.toThrow(/buyer role/);
+    await create(ADMIN);
+    const id = await create();
+    for (const [user, n] of [
+      [ALICE, 1],
+      [BOB, 0],
+      [CARA, 0],
+      [ADMIN, 1],
+    ] as const) {
+      await role(user);
+      expect((await db.query("select * from public.tasks where id=$1", [id])).rows).toHaveLength(n);
+      expect((await db.query("select * from public.task_spec_versions where task_id=$1", [id])).rows).toHaveLength(n);
+    }
+    await role("anon");
     await expect(db.query("select * from public.tasks")).rejects.toThrow(/permission denied/);
-    await expect(db.query("select * from public.ai_calls")).rejects.toThrow(/permission denied/);
+  });
+  it("denies direct owner writes, fabricated provenance/logs and every server RPC", async () => {
+    const id = await create();
+    await role(ALICE);
+    for (const q of [
+      "update public.tasks set current_spec_version=99, status='planned' where id=$1",
+      "insert into public.task_spec_versions(task_id,version,source,schema_version,spec) values($1,99,'ai_plan',3,'{}')",
+      "insert into public.locations(task_id,label,shoot_lat,shoot_lng) values($1,'x',1,2)",
+      "insert into public.ai_calls(task_id,operation,model,prompt_version,status,latency_ms) values($1,'plan_shots','m','v','ok',1)",
+    ])
+      await expect(db.query(q, [id])).rejects.toThrow(/permission denied/);
+    const functions = (
+      await db.query<{ proname: string; allowed: boolean }>(
+        "select proname,has_function_privilege('authenticated',p.oid,'execute') allowed from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and (proname like 'server_%' or proname in ('create_task_with_spec','add_spec_version','add_spec_revision'))",
+      )
+    ).rows;
+    expect(functions.length).toBeGreaterThan(7);
+    expect(functions.every((f) => !f.allowed)).toBe(true);
+    await expect(db.query("select public.server_create_task($1,$2)", [ALICE, input])).rejects.toThrow(
+      /permission denied/,
+    );
+  });
+  it("checks the verified actor in service-role writes", async () => {
+    const id = await create();
+    await expect(confirm(id, BOB)).rejects.toThrow(/task not found/);
+    await expect(save(id, 1, {}, BOB)).rejects.toThrow(/task not found/);
   });
 });
 
-describe("spec revisions (migration 0004)", () => {
-  it("write on top of the current version only, with revision metadata", async () => {
-    const taskId = await createTask(ALICE);
-    await as(ALICE);
-    const rev = JSON.stringify({ source: "user_edit", baseVersion: 1 });
-    const v = await db.query<{ v: number }>(
-      "select public.add_spec_revision($1, 1, 'user_edit', 3, $2::jsonb, $3::jsonb, 'draft') as v",
-      [taskId, SPEC, rev],
+describe("immutable plans and location provenance", () => {
+  it("increments locations atomically, refuses stale generation and keeps edited/restored plans stale", async () => {
+    const id = await create();
+    expect((await confirm(id)).revision).toBe(1);
+    expect(await save(id, 1)).toBe(2);
+    expect((await status(id)).status).toBe("planned");
+    expect((await confirm(id, ALICE, { ...location, label: "New place" })).revision).toBe(2);
+    await expect(save(id, 2)).rejects.toThrow(/location changed/);
+    expect((await status(id)).current_spec_version).toBe(2);
+    await save(id, 2, { source: "user_edit", requireCurrentLocation: false, locationRevision: 2 });
+    expect((await status(id)).status).toBe("location_confirmed");
+    await save(id, 3, { source: "restore", requireCurrentLocation: false, revision: { restoredFrom: 2 } });
+    expect((await status(id)).status).toBe("location_confirmed");
+    await save(id, 4, { locationRevision: 2 });
+    expect((await status(id)).status).toBe("planned");
+    await role("service_role");
+    const rows = (
+      await db.query<{ version: number; location_revision: number }>(
+        "select version,location_revision from public.task_spec_versions where task_id=$1 order by version",
+        [id],
+      )
+    ).rows;
+    expect(rows.map((r) => r.location_revision)).toEqual([null, 1, 1, 1, 2]);
+    await expect(db.query("update public.task_spec_versions set spec='{}' where task_id=$1", [id])).rejects.toThrow(
+      /immutable/,
     );
-    expect(v.rows[0].v).toBe(2);
-    const row = await db.query<{ revision: { source: string } }>(
-      "select revision from public.task_spec_versions where task_id = $1 and version = 2",
-      [taskId],
-    );
-    expect(row.rows[0].revision.source).toBe("user_edit");
-
-    // A stale base (1, while 2 is current) is refused.
-    await expect(
-      db.query("select public.add_spec_revision($1, 1, 'ai_shot', 3, $2::jsonb, $3::jsonb, 'draft')", [
-        taskId,
-        SPEC,
-        rev,
-      ]),
-    ).rejects.toThrow(/version conflict/);
-    // The new enum values exist.
-    await db.query("select public.add_spec_revision($1, 2, 'restore', 3, $2::jsonb, $3::jsonb, 'draft')", [
-      taskId,
-      SPEC,
-      rev,
-    ]);
   });
-
-  it("are refused for another buyer's task", async () => {
-    const taskId = await createTask(ALICE);
-    await as(BOB);
+  it("refuses stale tabs and byte-changing restores, and clears planned when shots are deleted", async () => {
+    const id = await create();
+    await confirm(id);
+    await save(id, 1);
+    await expect(save(id, 1)).rejects.toThrow(/version conflict/);
     await expect(
-      db.query("select public.add_spec_revision($1, 1, 'user_edit', 3, $2::jsonb, '{}'::jsonb, 'draft')", [
-        taskId,
-        SPEC,
+      save(id, 2, { source: "restore", requireCurrentLocation: false, revision: { restoredFrom: 1 }, spec }),
+    ).resolves.toBe(3);
+    expect((await status(id)).status).toBe("location_confirmed"); // initial snapshot has no verified provenance
+    await expect(
+      save(id, 3, {
+        source: "restore",
+        requireCurrentLocation: false,
+        revision: { restoredFrom: 2 },
+        spec: { ...spec, title: "forged" },
+      }),
+    ).rejects.toThrow(/copy/);
+    await save(id, 3, { source: "user_edit", requireCurrentLocation: false, spec: { ...spec, shots: [] } });
+    expect((await status(id)).status).toBe("location_confirmed");
+  });
+  it("blocks every mutation after archive, including races at commit time", async () => {
+    const id = await create();
+    await confirm(id);
+    await save(id, 1);
+    await role("service_role");
+    await db.query("update public.tasks set status='archived' where id=$1", [id]);
+    await expect(
+      save(id, 2, { source: "restore", requireCurrentLocation: false, revision: { restoredFrom: 1 } }),
+    ).rejects.toThrow(/archived/);
+    await expect(confirm(id)).rejects.toThrow(/archived/);
+    await expect(
+      db.query("select public.server_resolve_location($1,$2,1,$3)", [
+        ALICE,
+        id,
+        { nearPlaceConfirmedAt: new Date().toISOString() },
       ]),
-    ).rejects.toThrow(/task not found/);
+    ).rejects.toThrow(/archived/);
+  });
+  it("refuses location resolution from a stale tab", async () => {
+    const id = await create();
+    await confirm(id);
+    await confirm(id);
+    await expect(
+      db.query("select public.server_resolve_location($1,$2,1,$3)", [
+        ALICE,
+        id,
+        { nearPlaceConfirmedAt: new Date().toISOString() },
+      ]),
+    ).rejects.toThrow(/location changed/);
   });
 });
 
-describe("locations", () => {
-  it("are isolated and enforce the 30-day Google cache limit", async () => {
-    const taskId = await createTask(ALICE);
-    await as(ALICE);
-    await db.query(
-      "insert into public.locations (task_id, label, shoot_lat, shoot_lng, google_place_id, google_cache, google_cached_until) values ($1, 'Lucky', 43.07, -89.39, 'ChIJx', '{}'::jsonb, now() + interval '29 days')",
-      [taskId],
-    );
+describe("cache and logs", () => {
+  it("enforces Google TTL and cleans expired content without changing location provenance", async () => {
+    const id = await create();
     await expect(
-      db.query("update public.locations set google_cached_until = now() + interval '31 days' where task_id = $1", [
-        taskId,
-      ]),
+      confirm(id, ALICE, {
+        ...location,
+        googleCache: {} as never,
+        googleCachedUntil: new Date(Date.now() + 31 * 86400000).toISOString() as never,
+      }),
     ).rejects.toThrow(/30 days/);
-
-    await as(BOB);
-    expect(await count("select * from public.locations where task_id = $1", [taskId])).toBe(0);
-    await expect(
-      db.query("insert into public.locations (task_id, label, shoot_lat, shoot_lng) values ($1, 'mine now', 0, 0)", [
-        taskId,
-      ]),
-    ).rejects.toThrow(/row-level security|duplicate key/);
+    await confirm(id, ALICE, {
+      ...location,
+      googleCache: {} as never,
+      googleCachedUntil: new Date(Date.now() - 1000).toISOString() as never,
+    });
+    await db.query("select public.server_maintenance()");
+    const l = (
+      await db.query("select google_cache,google_place_id,revision from public.locations where task_id=$1", [id])
+    ).rows[0];
+    expect(l).toEqual({ google_cache: null, google_place_id: "ChIJx", revision: 1 });
+    await role(BOB);
+    expect((await db.query("select * from public.locations where task_id=$1", [id])).rows).toHaveLength(0);
   });
-
-  it("track the heading conflict, defaulting to none and rejecting unknown states", async () => {
-    const taskId = await createTask(ALICE);
-    await as(ALICE);
-    await db.query("insert into public.locations (task_id, label, shoot_lat, shoot_lng) values ($1, 'x', 1, 2)", [
-      taskId,
-    ]);
-    const r = await db.query<{ heading_conflict: string }>(
-      "select heading_conflict from public.locations where task_id = $1",
-      [taskId],
-    );
-    expect(r.rows[0].heading_conflict).toBe("none");
-    await db.query("update public.locations set heading_conflict = 'unresolved' where task_id = $1", [taskId]);
-    await expect(
-      db.query("update public.locations set heading_conflict = 'ignored' where task_id = $1", [taskId]),
-    ).rejects.toThrow(/check/);
-    await as(BOB);
-    const upd = await db.query("update public.locations set heading_conflict = 'acknowledged' where task_id = $1", [
-      taskId,
-    ]);
-    expect(upd.affectedRows).toBe(0);
-  });
-
-  it("purge expired Google content but keep the place ID and the user's position", async () => {
-    const taskId = await createTask(BOB);
-    await as(BOB);
+  it("keeps per-user logs read-only and immutable", async () => {
+    const id = await create();
+    await role("service_role");
     await db.query(
-      "insert into public.locations (task_id, label, shoot_lat, shoot_lng, google_place_id, google_cache, google_cached_until) values ($1, 'x', 1, 2, 'ChIJy', '{}'::jsonb, now() + interval '1 day')",
-      [taskId],
+      "insert into public.ai_calls(user_id,task_id,operation,model,prompt_version,status,latency_ms) values($1,$2,'plan_shots','m','v','ok',1)",
+      [ALICE, id],
     );
-    await asSuperuser();
-    await db.query("alter table public.locations disable trigger locations_google_ttl");
-    await db.query("update public.locations set google_cached_until = now() - interval '1 minute' where task_id = $1", [
-      taskId,
-    ]);
-    await db.query("alter table public.locations enable trigger locations_google_ttl");
-    const n = await db.query<{ n: number }>("select public.purge_expired_google_cache() as n");
-    expect(n.rows[0].n).toBe(1);
-    const row = await db.query<{ google_cache: unknown; google_place_id: string; shoot_lat: number }>(
-      "select google_cache, google_place_id, shoot_lat from public.locations where task_id = $1",
-      [taskId],
+    await expect(db.query("update public.ai_calls set model='other' where task_id=$1", [id])).rejects.toThrow(
+      /immutable/,
     );
-    expect(row.rows[0]).toEqual({ google_cache: null, google_place_id: "ChIJy", shoot_lat: 1 });
+    await role(BOB);
+    expect((await db.query("select * from public.ai_calls where task_id=$1", [id])).rows).toHaveLength(0);
+    await role(ALICE);
+    expect((await db.query("select * from public.ai_calls where task_id=$1", [id])).rows).toHaveLength(1);
   });
 });
 
-describe("ai_calls", () => {
-  it("are logged per user and cannot be attached to someone else's task", async () => {
-    const taskId = await createTask(ALICE);
-    const insert =
-      "insert into public.ai_calls (task_id, operation, model, prompt_version, status, latency_ms) values ($1, 'plan_shots', 'm', 'v', 'ok', 10)";
-
-    await as(ALICE);
-    await db.query(insert, [taskId]);
-    await db.query(insert, [null]);
-    expect(await count("select * from public.ai_calls")).toBe(2);
-    await expect(db.query("update public.ai_calls set status = 'error'")).rejects.toThrow(/permission denied/);
-
-    await as(BOB);
-    expect(await count("select * from public.ai_calls")).toBe(0);
-    await expect(db.query(insert, [taskId])).rejects.toThrow(/row-level security/);
+describe("distributed request reservations", () => {
+  const claim = async (key: string, resource = key, fingerprint = key, minute = 2, day = 3) => {
+    await role("service_role");
+    return (
+      await db.query<{ r: { kind: string; token: string; result?: unknown } }>(
+        "select public.server_claim_paid_request($1,'generate_plan',$2,$3,$4,$5,$6) r",
+        [BOB, key, fingerprint, resource, minute, day],
+      )
+    ).rows[0].r;
+  };
+  it("deduplicates keys, serializes same-task generation and replays completed receipts", async () => {
+    const first = await claim("first", "task");
+    expect(first.kind).toBe("start");
+    expect((await claim("first", "task")).kind).toBe("busy");
+    expect((await claim("second", "task")).kind).toBe("busy");
+    expect((await claim("first", "task", "different")).kind).toBe("mismatch");
+    await db.query("select public.server_finish_paid_request($1,'generate_plan','first',$2,$3)", [
+      BOB,
+      first.token,
+      { ok: true, body: { version: 2 } },
+    ]);
+    expect((await claim("first", "task")).result).toEqual({ ok: true, body: { version: 2 } });
+    expect((await claim("second")).kind).toBe("start");
+    expect((await claim("third")).kind).toBe("limited");
+  });
+  it("counts failures against the day allowance and never restarts an expired reservation", async () => {
+    await role("service_role");
+    await db.query(
+      "update public.paid_requests set created_at=now()-interval '2 minutes',lease_until=now()-interval '1 second' where actor=$1",
+      [BOB],
+    );
+    expect((await claim("second")).kind).toBe("unknown");
+    expect((await claim("third")).kind).toBe("start");
+    expect((await claim("fourth", "fourth", "fourth", 10, 3)).kind).toBe("limited");
+    await role(BOB);
+    await expect(db.query("select * from public.paid_requests")).rejects.toThrow(/permission denied/);
   });
 });

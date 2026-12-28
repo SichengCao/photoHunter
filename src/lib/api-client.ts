@@ -34,6 +34,9 @@ export async function api<T>(path: string, init?: RequestInit & { json?: unknown
 
 const KNOWN = new Set([
   "unauthorized",
+  "request_in_progress",
+  "request_uncertain",
+  "rate_limited",
   "not_found",
   "not_configured",
   "ai_timeout",

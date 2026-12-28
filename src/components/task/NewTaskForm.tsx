@@ -1,13 +1,15 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { api, errorMessage } from "@/lib/api-client";
+import { usePaidRequest } from "@/lib/use-paid-request";
+import { errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
 import { TEMPLATES } from "@/lib/i18n/dict";
 import { REQUEST_MAX, REQUEST_MIN } from "@/modules/task/inputs";
 import type { CreatedTask } from "@/modules/task/service";
 
 export function NewTaskForm() {
+  const paidApi = usePaidRequest();
   const { t, lang } = useI18n();
   const router = useRouter();
   const [text, setText] = useState("");
@@ -19,7 +21,7 @@ export function NewTaskForm() {
     setBusy(true);
     setError(null);
     try {
-      const created = await api<CreatedTask>("/api/tasks", { method: "POST", json: { requestText: text } });
+      const created = await paidApi<CreatedTask>("/api/tasks", { method: "POST", json: { requestText: text } });
       router.push(`/tasks/${created.taskId}`);
     } catch (err) {
       setError(errorMessage(err, t));

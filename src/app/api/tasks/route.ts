@@ -1,5 +1,7 @@
 import { readJson, respond } from "@/server/http";
 import { taskDeps } from "@/server/deps";
+import { CreateTaskInput } from "@/modules/task/inputs";
+import { parseInput } from "@/modules/task/service";
 import { createTaskFromRequest } from "@/modules/task/service";
 
 export async function GET() {
@@ -16,6 +18,7 @@ export const maxDuration = 70;
 export async function POST(req: Request) {
   return respond(async () => {
     const deps = await taskDeps();
-    return createTaskFromRequest(deps, await readJson(req));
+    const input = parseInput(CreateTaskInput, await readJson(req));
+    return deps.paid(req, "create_task", "new", input, () => createTaskFromRequest(deps, input));
   }, 201);
 }

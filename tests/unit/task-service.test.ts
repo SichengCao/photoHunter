@@ -55,33 +55,22 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
         schemaVersion: 1,
         spec: structuredClone(i.spec),
         revision: null,
+        locationRevision: null,
         createdAt: now,
       });
       return id;
     },
-    async addSpecVersion(taskId, source, schemaVersion, spec, status) {
-      const t = mine(taskId);
-      if (!t) throw new AppError("not_found", "Task not found.");
-      const version = Math.max(...store.specs.filter((s) => s.taskId === taskId).map((s) => s.version)) + 1;
-      store.specs.push({
-        id: crypto.randomUUID(),
-        taskId,
-        version,
-        source,
-        schemaVersion,
-        spec: structuredClone(spec),
-        revision: null,
-        createdAt: "",
-      });
-      t.currentSpecVersion = version;
-      t.status = status;
-      return version;
-    },
-    getTask: async (id) => mine(id),
+    getTask: async (id) => structuredClone(mine(id)),
     listTasks: async () => store.tasks.filter((t) => t.buyerId === userId),
     async addSpecRevision(i) {
       const t = mine(i.taskId);
       if (!t) throw new AppError("not_found", "Task not found.");
+      if (t.status === "archived") throw new AppError("conflict", "archived");
+      if (
+        i.requireCurrentLocation &&
+        store.locations.find((l) => l.taskId === i.taskId)?.revision !== i.locationRevision
+      )
+        throw new AppError("conflict", "location changed");
       // Same rule as add_spec_revision: only on top of the current version.
       if (t.currentSpecVersion !== i.baseVersion)
         throw new AppError("conflict", "version conflict", { reason: "version_conflict" });
@@ -94,10 +83,16 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
         schemaVersion: i.schemaVersion,
         spec: structuredClone(i.spec),
         revision: structuredClone(i.revision),
+        locationRevision: i.locationRevision,
         createdAt: "",
       });
       t.currentSpecVersion = version;
-      t.status = i.status;
+      const loc = store.locations.find((l) => l.taskId === i.taskId);
+      t.status = !loc
+        ? "draft"
+        : i.locationRevision === loc.revision && (i.spec as TaskSpec).shots.length
+          ? "planned"
+          : "location_confirmed";
       return version;
     },
     listSpecVersions: async (taskId) =>
@@ -113,19 +108,18 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
               createdAt: s.createdAt,
             }))
         : [],
-    async setStatus(id, status) {
-      const t = mine(id);
-      if (t) t.status = status;
-    },
     getSpecVersion: async (taskId, v) =>
       mine(taskId) ? (store.specs.find((s) => s.taskId === taskId && s.version === v) ?? null) : null,
     async upsertLocation(taskId, l) {
       if (!mine(taskId)) throw new AppError("not_found", "Task not found.");
+      const previous = store.locations.find((x) => x.taskId === taskId);
+      mine(taskId)!.status = "location_confirmed";
       store.locations = store.locations.filter((x) => x.taskId !== taskId);
       const row = {
         id: crypto.randomUUID(),
         taskId,
         ownerId: userId,
+        revision: (previous?.revision ?? 0) + 1,
         confirmedAt: new Date().toISOString(),
         headingConflictResolvedAt: null,
         ...l,
@@ -134,13 +128,13 @@ function memoryRepo(store: Store, userId: string): TaskRepo {
       return row;
     },
     getLocation: async (taskId) => store.locations.find((l) => l.taskId === taskId && l.ownerId === userId) ?? null,
-    async updateHeading(taskId, h) {
+    async updateHeading(taskId, _revision, h) {
       const row = store.locations.find((l) => l.taskId === taskId && l.ownerId === userId);
       if (!row) throw new AppError("not_found", "Location not found.");
       Object.assign(row, h);
       return row;
     },
-    async confirmNearPlace(taskId, at) {
+    async confirmNearPlace(taskId, _revision, at) {
       const row = store.locations.find((l) => l.taskId === taskId && l.ownerId === userId);
       if (!row) throw new AppError("not_found", "Location not found.");
       row.nearPlaceConfirmedAt = at;
@@ -645,20 +639,20 @@ describe("versions: save, compare, restore (M1a)", () => {
     ).toBe("invalid_input");
   });
 
-  it("stores AI revisions with their instruction and target shot", async () => {
+  it("rejects client-forged AI provenance", async () => {
     const { taskId, v2 } = await plannedTask();
-    const alt = applyEdit(v2, {
-      kind: "updateShot",
-      shotId: "s2",
-      patch: { instructions: ["Walk very slowly toward the door"] },
-    });
-    const saved = await saveRevision(deps("alice"), taskId, {
-      baseVersion: 2,
-      spec: alt,
-      revision: revision("ai_shot", 2, { instruction: "slower push", targetShotId: "s2", summary: "Slower push" }),
-    });
-    const v = await getVersion(deps("alice"), taskId, saved.version);
-    expect(v.revision).toMatchObject({ source: "ai_shot", instruction: "slower push", targetShotId: "s2" });
+    for (const source of ["ai_shot", "ai_plan"] as const) {
+      expect(
+        await codeOf(
+          saveRevision(deps("alice"), taskId, {
+            baseVersion: 2,
+            spec: v2,
+            revision: revision(source, 2),
+          }),
+        ),
+      ).toBe("invalid_input");
+    }
+    expect(store.specs).toHaveLength(2);
   });
 
   it("restores an old version as a new version, copying its stored content exactly", async () => {
@@ -695,5 +689,59 @@ describe("cross-user isolation at the service level", () => {
     expect(await codeOf(confirmLocation(deps("bob"), taskId, SHOOT))).toBe("not_found");
     expect(await codeOf(generatePlan(deps("bob"), taskId))).toBe("not_found");
     expect(await deps("bob").repo.listTasks(50)).toHaveLength(0);
+  });
+});
+
+describe("workbench foundation regressions", () => {
+  async function planned() {
+    const d = deps("alice");
+    const { taskId } = await createTaskFromRequest(d, { requestText: LUCKY_REQUEST });
+    await confirmLocation(d, taskId, { ...SHOOT, shootHeadingDeg: 0, googlePlace: LUCKY });
+    await generatePlan(d, taskId);
+    return { d, taskId, v2: (await getVersion(d, taskId, 2)).spec };
+  }
+  it("editing and restoring cannot validate a plan from an earlier location", async () => {
+    const { d, taskId, v2 } = await planned();
+    await confirmLocation(d, taskId, { ...SHOOT, label: "New site", shootLat: 40.7, shootLng: -74 });
+    const spec = applyEdit(v2, { kind: "updateShot", shotId: "s3", patch: { instructions: ["Pan left slowly"] } });
+    await saveRevision(d, taskId, { baseVersion: 2, spec, revision: revision("user_edit", 2) });
+    expect((await getTaskDetail(d, taskId)).publishBlockers).toContain("plan_stale");
+    await restoreVersion(d, taskId, { version: 2, baseVersion: 3 });
+    expect((await getTaskDetail(d, taskId)).task.status).toBe("location_confirmed");
+    await generatePlan(d, taskId);
+    expect((await getTaskDetail(d, taskId)).publishBlockers).not.toContain("plan_stale");
+  });
+  it("a changed location while AI runs rejects the result instead of marking it planned", async () => {
+    const { d, taskId } = await planned();
+    d.ai = fakeAi({
+      planShots: async () => {
+        await confirmLocation(d, taskId, { ...SHOOT, label: "Another place" });
+        return planFixture();
+      },
+    });
+    expect(await codeOf(generatePlan(d, taskId))).toBe("conflict");
+    expect(store.specs).toHaveLength(2);
+    expect((await getTaskDetail(d, taskId)).task.status).toBe("location_confirmed");
+  });
+  it("rejects stale generation before an AI call", async () => {
+    const { d, taskId } = await planned();
+    const ai = fakeAi();
+    d.ai = ai;
+    expect(await codeOf(generatePlan(d, taskId, 1))).toBe("conflict");
+    expect(ai.planInputs).toHaveLength(0);
+  });
+  it("archived tasks refuse save, restore, generation, location updates and resolution", async () => {
+    const { d, taskId, v2 } = await planned();
+    store.tasks.find((t) => t.id === taskId)!.status = "archived";
+    const calls = [
+      () => saveRevision(d, taskId, { baseVersion: 2, spec: v2, revision: revision("user_edit", 2) }),
+      () => restoreVersion(d, taskId, { version: 1, baseVersion: 2 }),
+      () => generatePlan(d, taskId),
+      () => confirmLocation(d, taskId, SHOOT),
+      () => resolveLocationIssue(d, taskId, { action: "face_target" }),
+    ];
+    for (const call of calls) expect(await codeOf(call())).toBe("conflict");
+    expect(store.specs).toHaveLength(2);
+    expect((await getTaskDetail(d, taskId)).publishBlockers).toContain("archived");
   });
 });

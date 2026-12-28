@@ -28,6 +28,7 @@ export interface SpecVersionRow {
   version: number;
   source: SpecSource;
   schemaVersion: number;
+  locationRevision: number | null;
   /** Raw JSONB; read through normalizeSpec before use. */
   spec: unknown;
   /** Raw revision metadata (null before M1); validate with Revision. */
@@ -61,6 +62,7 @@ export type GoogleCache = z.infer<typeof GoogleCache>;
 export type HeadingConflict = "none" | "unresolved" | "acknowledged";
 
 export interface LocationRow {
+  revision: number;
   id: string;
   taskId: string;
   label: string;
@@ -109,7 +111,7 @@ export interface AiCallSummary {
 
 /**
  * Data access for tasks. Implementations act as the signed-in user; the Supabase one relies
- * on RLS, so rows belonging to other users are simply invisible (null / empty).
+ * on RLS for reads (other users return null/empty); writes use server-only RPCs with an explicit verified actor.
  */
 export interface TaskRepo {
   createTaskWithSpec(input: {
@@ -121,16 +123,8 @@ export interface TaskRepo {
     schemaVersion: number;
     spec: TaskSpec;
   }): Promise<string>;
-  addSpecVersion(
-    taskId: string,
-    source: SpecSource,
-    schemaVersion: number,
-    spec: TaskSpec,
-    status: TaskStatus,
-  ): Promise<number>;
   getTask(taskId: string): Promise<TaskRow | null>;
   listTasks(limit: number): Promise<TaskRow[]>;
-  setStatus(taskId: string, status: TaskStatus): Promise<void>;
   getSpecVersion(taskId: string, version: number): Promise<SpecVersionRow | null>;
   listSpecVersions(taskId: string): Promise<SpecVersionSummary[]>;
   /**
@@ -144,16 +138,18 @@ export interface TaskRepo {
     schemaVersion: number;
     spec: unknown;
     revision: unknown;
-    status: TaskStatus;
+    locationRevision: number | null;
+    requireCurrentLocation?: boolean;
   }): Promise<number>;
   upsertLocation(taskId: string, loc: LocationWrite): Promise<LocationRow>;
   getLocation(taskId: string): Promise<LocationRow | null>;
   /** Changes only the heading fields; the plan stays valid because shots carry no absolute heading. */
   updateHeading(
     taskId: string,
+    locationRevision: number,
     h: { shootHeadingDeg: number | null; headingConflict: HeadingConflict; headingConflictResolvedAt: string | null },
   ): Promise<LocationRow>;
   /** Records that the buyer confirmed a shooting position near the place point. */
-  confirmNearPlace(taskId: string, at: string): Promise<LocationRow>;
+  confirmNearPlace(taskId: string, locationRevision: number, at: string): Promise<LocationRow>;
   listAiCalls(taskId: string): Promise<AiCallSummary[]>;
 }

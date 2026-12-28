@@ -8,6 +8,7 @@ import { cameraChecks, checksForPrompt } from "@/modules/storyboard/checks";
 import { bearingDeg, checkOrientation, compass, distanceM } from "@/modules/storyboard/geo";
 import {
   conflictOnConfirm,
+  locationForSpec,
   directionSnapshot,
   hasMajorHeadingConflict,
   isNearPlace,
@@ -159,8 +160,7 @@ export async function confirmLocation(deps: TaskDeps, taskId: string, raw: unkno
     nearPlaceConfirmedAt: near && input.confirmNearPlace ? now.toISOString() : null,
   });
 
-  // A new location makes any existing plan stale; the buyer regenerates it.
-  await deps.repo.setStatus(taskId, "location_confirmed");
+  // The repository changes the location revision and task status in one transaction.
   return loc;
 }
 
@@ -170,27 +170,33 @@ export async function confirmLocation(deps: TaskDeps, taskId: string, raw: unkno
  */
 export async function resolveLocationIssue(deps: TaskDeps, taskId: string, raw: unknown): Promise<LocationRow> {
   const { action } = parseInput(ResolveLocationInput, raw);
-  await loadTask(deps, taskId);
-  const loc = await deps.repo.getLocation(taskId);
+  const task = await loadTask(deps, taskId);
+  if (task.status === "archived") throw new AppError("conflict", "This task is archived.");
+  const stored = await deps.repo.getLocation(taskId);
+  const spec = task.currentSpecVersion ? await currentSpec(deps, task) : null;
+  const loc = locationForSpec(
+    stored ? { ...stored, googleCache: liveGoogleCache(stored, (deps.now ?? (() => new Date()))()) } : null,
+    spec,
+  );
   if (!loc) throw new AppError("conflict", "Confirm the location first.");
   const now = (deps.now ?? (() => new Date()))();
 
   if (action === "confirm_position") {
     if (!loc.nearPlace || loc.nearPlaceConfirmedAt) return loc;
-    return deps.repo.confirmNearPlace(taskId, now.toISOString());
+    return deps.repo.confirmNearPlace(taskId, loc.revision, now.toISOString());
   }
   if (action === "face_target") {
     const est = shootingDirection(loc, liveGoogleCache(loc, now)).estimatedTargetBearingDeg;
     if (est === null)
       throw new AppError("conflict", "The place's coordinates are no longer available. Confirm the location again.");
-    return deps.repo.updateHeading(taskId, {
+    return deps.repo.updateHeading(taskId, loc.revision, {
       shootHeadingDeg: est,
       headingConflict: "none",
       headingConflictResolvedAt: now.toISOString(),
     });
   }
   if (loc.headingConflict !== "unresolved") return loc;
-  return deps.repo.updateHeading(taskId, {
+  return deps.repo.updateHeading(taskId, loc.revision, {
     shootHeadingDeg: loc.shootHeadingDeg,
     headingConflict: "acknowledged",
     headingConflictResolvedAt: now.toISOString(),
@@ -203,8 +209,14 @@ export function liveGoogleCache(loc: LocationRow, now: Date): GoogleCache | null
   return new Date(loc.googleCachedUntil).getTime() > now.getTime() ? loc.googleCache : null;
 }
 
-export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ version: number; spec: TaskSpec }> {
+export async function generatePlan(
+  deps: TaskDeps,
+  taskId: string,
+  expectedVersion?: number,
+): Promise<{ version: number; spec: TaskSpec }> {
   const task = await loadTask(deps, taskId);
+  if (expectedVersion !== undefined && task.currentSpecVersion !== expectedVersion)
+    throw new AppError("conflict", "The plan changed. Reload before generating.", { reason: "version_conflict" });
   if (task.status === "draft") throw new AppError("conflict", "Confirm the location before generating a plan.");
   if (task.status === "archived") throw new AppError("conflict", "This task is archived.");
 
@@ -229,7 +241,7 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
     orientation: checkOrientation(current.deliverable.orientation),
   });
 
-  const direction = shootingDirection(loc, cache);
+  const direction = shootingDirection(locationForSpec({ ...loc, googleCache: cache }, current)!, cache);
 
   const ctx: PlanContext = {
     spec: current,
@@ -261,7 +273,8 @@ export async function generatePlan(deps: TaskDeps, taskId: string): Promise<{ ve
     revision: revision("ai_plan", base, {
       summary: current.shots.length ? summarize(diffSpecs(current, spec)) : `Generated ${spec.shots.length}-shot plan`,
     }),
-    status: "planned",
+    locationRevision: loc.revision,
+    requireCurrentLocation: true,
   });
   return { version, spec };
 }
@@ -283,6 +296,7 @@ export interface TaskDetail {
   aiCalls: AiCallSummary[];
   direction: DirectionView | null;
   publishBlockers: PublishBlocker[];
+  planLocationRevision: number | null;
 }
 
 export async function getTaskDetail(deps: TaskDeps, taskId: string): Promise<TaskDetail> {
@@ -294,12 +308,16 @@ export async function getTaskDetail(deps: TaskDeps, taskId: string): Promise<Tas
     deps.repo.listAiCalls(taskId),
   ]);
   const cache = loc ? liveGoogleCache(loc, now) : null;
+  const planLocationRevision = task.currentSpecVersion
+    ? ((await deps.repo.getSpecVersion(taskId, task.currentSpecVersion))?.locationRevision ?? null)
+    : null;
   return {
     task,
     spec,
     location: loc ? { ...loc, googleCache: cache } : null,
     aiCalls,
-    direction: loc ? shootingDirection(loc, cache) : null,
-    publishBlockers: publishBlockers(task, spec, loc),
+    direction: loc ? shootingDirection(locationForSpec({ ...loc, googleCache: cache }, spec)!, cache) : null,
+    planLocationRevision,
+    publishBlockers: publishBlockers(task, spec, loc ? { ...loc, googleCache: cache } : null, planLocationRevision),
   };
 }

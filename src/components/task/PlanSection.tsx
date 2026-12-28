@@ -1,6 +1,7 @@
 "use client";
 import { useState, type ReactNode } from "react";
-import { api, errorMessage } from "@/lib/api-client";
+import { usePaidRequest } from "@/lib/use-paid-request";
+import { errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
 import { compass } from "@/modules/storyboard/geo";
 import type { DirectionView } from "@/modules/task/direction";
@@ -23,6 +24,7 @@ interface Props {
 }
 
 export function PlanSection({ task, spec, hasLocation, direction, dirty, onPlanned, children }: Props) {
+  const paidApi = usePaidRequest();
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +36,7 @@ export function PlanSection({ task, spec, hasLocation, direction, dirty, onPlann
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/tasks/${task.id}/plan`, { method: "POST" });
+      await paidApi(`/api/tasks/${task.id}/plan`, { method: "POST", json: { baseVersion: task.currentSpecVersion } });
       await onPlanned();
     } catch (e) {
       setError(errorMessage(e, t));

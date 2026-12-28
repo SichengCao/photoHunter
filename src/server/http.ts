@@ -17,7 +17,11 @@ export async function respond(fn: () => Promise<unknown>, okStatus = 200): Promi
     unstable_rethrow(e);
     if (isAppError(e)) {
       const body: ApiError = { error: { code: e.code, message: e.message, details: e.details } };
-      return Response.json(body, { status: e.status });
+      const retry = (e.details as { retryAfter?: number } | undefined)?.retryAfter;
+      return Response.json(body, {
+        status: e.status,
+        headers: e.code === "rate_limited" && retry ? { "Retry-After": String(retry) } : undefined,
+      });
     }
     console.error("unhandled api error", e);
     const body: ApiError = { error: { code: "internal", message: "Something went wrong." } };

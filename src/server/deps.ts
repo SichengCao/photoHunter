@@ -1,5 +1,7 @@
 import "server-only";
 import { requireGoogleServerKey, serverEnv } from "@/env";
+import { serverWriter } from "@/lib/supabase/writer";
+import { paidOperation } from "@/server/paid-operation";
 import { requireUser } from "@/lib/supabase/server";
 import { getAiService } from "@/modules/ai";
 import type { AiService } from "@/modules/ai/service";
@@ -17,14 +19,15 @@ const lazyAi: AiService = {
   planShots: (...a) => getAiService().planShots(...a),
 };
 
-export async function taskDeps(): Promise<TaskDeps> {
-  const { supabase } = await requireUser();
+export async function taskDeps(): Promise<TaskDeps & { paid: ReturnType<typeof paidOperation> }> {
+  const { supabase, user } = await requireUser();
   const env = serverEnv();
   const googleKey = env.GOOGLE_MAPS_SERVER_KEY ? requireGoogleServerKey(env) : null;
   return {
-    repo: supabaseTaskRepo(supabase),
+    repo: supabaseTaskRepo(supabase, serverWriter, user.id),
+    paid: paidOperation(user.id),
     ai: lazyAi,
-    aiLogger: supabaseAiLogger(supabase),
+    aiLogger: supabaseAiLogger(serverWriter, user.id),
     streetView: googleKey ? (lat, lng) => streetViewMetadata(lat, lng, { apiKey: googleKey }) : undefined,
   };
 }

@@ -51,7 +51,7 @@ export function LocationSummary({
   const fmt = (iso: string) => new Date(iso).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US");
 
   return (
-    <section className="card">
+    <section className="card" data-testid="location-summary" data-orientation={orientation}>
       <div className="row spread">
         <h2>{t("loc.title")}</h2>
         <button type="button" className="btn sm" onClick={onChange}>

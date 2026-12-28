@@ -65,18 +65,49 @@ export function directionSnapshot(d: DirectionView): ShootingDirection {
   };
 }
 
+/** Re-evaluate orientation-dependent checks from the current draft/saved spec. */
+export function locationForSpec(loc: LocationRow | null, spec: TaskSpec | null): LocationRow | null {
+  if (!loc || loc.headingConflict === "acknowledged" || !loc.googleCache?.place) return loc;
+  return {
+    ...loc,
+    headingConflict: hasMajorHeadingConflict(
+      { lat: loc.shootLat, lng: loc.shootLng },
+      loc.shootHeadingDeg,
+      loc.googleCache.place,
+      spec?.deliverable.orientation ?? "vertical",
+    )
+      ? "unresolved"
+      : "none",
+  };
+}
+
 export type PublishBlocker =
-  "no_location" | "no_plan" | "heading_unresolved" | "position_near_place" | "orientation_unspecified";
+  | "archived"
+  | "plan_stale"
+  | "safety_review"
+  | "no_location"
+  | "no_plan"
+  | "heading_unresolved"
+  | "position_near_place"
+  | "orientation_unspecified";
 
 /**
  * What must be resolved before the task can be published (M1 adds the publish step).
  * Drafts and preliminary plans are never blocked.
  */
-export function publishBlockers(task: TaskRow, spec: TaskSpec | null, loc: LocationRow | null): PublishBlocker[] {
+export function publishBlockers(
+  task: TaskRow,
+  spec: TaskSpec | null,
+  loc: LocationRow | null,
+  planLocationRevision: number | null,
+): PublishBlocker[] {
   const out: PublishBlocker[] = [];
+  if (task.status === "archived") out.push("archived");
+  if (task.safetyVerdict === "review") out.push("safety_review");
+  if (loc && spec?.shots.length && planLocationRevision !== loc.revision) out.push("plan_stale");
   if (!loc) out.push("no_location");
   if (!spec || spec.shots.length === 0 || task.status !== "planned") out.push("no_plan");
-  if (loc?.headingConflict === "unresolved") out.push("heading_unresolved");
+  if (locationForSpec(loc, spec)?.headingConflict === "unresolved") out.push("heading_unresolved");
   if (loc?.nearPlace && !loc.nearPlaceConfirmedAt) out.push("position_near_place");
   // A creator cannot shoot without knowing the frame orientation; the buyer must choose it.
   if (spec && spec.deliverable.orientation === null) out.push("orientation_unspecified");

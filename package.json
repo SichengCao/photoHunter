@@ -17,7 +17,8 @@
     "check": "npm run typecheck && npm run lint && npm test",
     "bench:skill": "tsx --env-file=.env.local scripts/benchmark-skill.mts",
     "browser:login": "tsx tests/browser/login.mts",
-    "test:browser": "tsx tests/browser/run.mts"
+    "test:browser": "tsx tests/browser/run.mts",
+    "test:browser:offline": "tsx tests/browser/offline.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

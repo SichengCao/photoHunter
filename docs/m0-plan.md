@@ -2,6 +2,8 @@
 
 状态：**已完成**（2026-11-15，浏览器端完整流程走通） · 基线：规划文档 v5（https://claude.ai/artifact/KH9QEJUdGCZQxYKCBtP5c3）
 
+> 本文件保留 M0 的历史验收记录。当前进度、写权限架构和上线步骤以 [工作台收尾与部署](workbench-foundations.md) 为准；下面的成本是当时的估算记录。
+
 ## 完成标准
 
 用户能输入一条真实的拍摄需求，确认地点和拍摄位置，生成一份由 AI 产出的结构化镜头计划，并能通过应用从数据库取回这份计划。
@@ -43,7 +45,7 @@
 
 **0. 前置（你来做）** — 见 `docs/setup.md`
 
-- [ ] GitHub 私有仓库
+- [x] GitHub 仓库：用户选择公开仓库 `SichengCao/photoHunter`（2026-12-28）
 - [ ] Anthropic API key（在 Console 设置月度上限）
 - [ ] Google Cloud 项目 + 计费：Places API (New)、Maps JavaScript API、Street View Static API；浏览器 key 与服务器 key 分开并加限制
 - [ ] Supabase 开发项目；执行迁移
@@ -71,13 +73,13 @@
 
 **4. AI 集成（2026-11-15 起默认 OpenAI）**
 
-- [x] `src/modules/ai/`：`client.beta.messages.parse` + `zodOutputFormat`，开启服务端拒答回退 `fallbacks: "default"`
+- [x] `src/modules/ai/`：封装 OpenAI Responses 与 Anthropic Messages 结构化调用；运行时以当前 transport 实现为准。
 - [x] `screenRequest`（Haiku 5.5，合规初筛）、`interpretRequest`、`planShots`（Sonnet 5.5）
 - [x] 处理拒答、截断、超时、结构不合格（重试一次）；每次调用写入 `ai_calls`（模型、提示词版本、token、估算费用、耗时、状态、request id）
 - [x] 实时集成测试 `npm run test:live`（需要 key）
 - [x] 评测脚本 `npm run eval:plan`（10 条样本，需要 key）
 - [x] OpenAI transport（Responses API + `zodTextFormat`）；离线用真实 SDK 测试
-- [ ] 用真实 key 跑通并记录实测成本与耗时（2026-11-15 尝试：OpenAI 账户余额为 0，返回 429 `insufficient_quota`）
+- [x] 后续真实调用与评测已完成，见下方实测记录及 `eval/results/`；早期余额不足问题属于历史记录。
 
 **5. 地点解析**
 

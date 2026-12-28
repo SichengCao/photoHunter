@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
+import { locationForSpec, shootingDirection } from "@/modules/task/direction";
+import type { TaskSpec } from "@/modules/task/spec";
 import type { TaskDetail } from "@/modules/task/service";
 import { AiUsage } from "./AiUsage";
 import { LocationPicker } from "./LocationPicker";
@@ -43,28 +45,32 @@ export function TaskView({ id }: { id: string }) {
 
   const { task, spec, location } = detail;
   const showPicker = !location || editingLocation;
-  const locationNode = showPicker ? (
-    <LocationPicker
-      taskId={task.id}
-      initialQuery={spec?.locationQuery ?? ""}
-      initialLabel={location?.label ?? spec?.locationQuery ?? ""}
-      orientation={spec?.deliverable.orientation ?? "vertical"}
-      onConfirmed={async () => {
-        setEditingLocation(false);
-        await load();
-      }}
-      onCancel={location ? () => setEditingLocation(false) : undefined}
-    />
-  ) : (
-    <LocationSummary
-      taskId={task.id}
-      location={location}
-      direction={detail.direction}
-      onResolved={load}
-      orientation={spec?.deliverable.orientation ?? "vertical"}
-      onChange={() => setEditingLocation(true)}
-    />
-  );
+  const locationNode = (draftSpec: TaskSpec | null) => {
+    const draftLocation = locationForSpec(location, draftSpec);
+    const draftDirection = draftLocation ? shootingDirection(draftLocation, draftLocation.googleCache) : null;
+    return showPicker ? (
+      <LocationPicker
+        taskId={task.id}
+        initialQuery={spec?.locationQuery ?? ""}
+        initialLabel={location?.label ?? spec?.locationQuery ?? ""}
+        orientation={draftSpec?.deliverable.orientation ?? "vertical"}
+        onConfirmed={async () => {
+          setEditingLocation(false);
+          await load();
+        }}
+        onCancel={location ? () => setEditingLocation(false) : undefined}
+      />
+    ) : (
+      <LocationSummary
+        taskId={task.id}
+        location={draftLocation!}
+        direction={draftDirection}
+        onResolved={load}
+        orientation={draftSpec?.deliverable.orientation ?? "vertical"}
+        onChange={() => setEditingLocation(true)}
+      />
+    );
+  };
 
   return (
     <div className="wrap">
@@ -89,21 +95,16 @@ export function TaskView({ id }: { id: string }) {
       </section>
 
       {spec ? (
-        <Workspace key={task.currentSpecVersion} detail={{ ...detail, spec }} location={locationNode} onReload={load} />
+        <Workspace
+          key={`${task.id}:${task.currentSpecVersion}`}
+          detail={{ ...detail, spec }}
+          location={locationNode}
+          onReload={load}
+        />
       ) : (
-        locationNode
-      )}
-
-      {detail.publishBlockers.length > 0 && (
-        <section className="card">
-          <h2>{t("ready.title")}</h2>
-          <ul>
-            {detail.publishBlockers.map((b) => (
-              <li key={b}>{t(`ready.${b}`)}</li>
-            ))}
-          </ul>
-          <p className="faint">{t("ready.draftOk")}</p>
-        </section>
+        <fieldset disabled={task.status === "archived"} style={{ border: 0, padding: 0, margin: 0 }}>
+          {locationNode(null)}
+        </fieldset>
       )}
 
       <AiUsage calls={detail.aiCalls} />

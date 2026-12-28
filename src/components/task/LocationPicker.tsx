@@ -1,6 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import { useState, type FormEvent } from "react";
+import { usePaidRequest } from "@/lib/use-paid-request";
 import { ApiClientError, api, errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
 import { publicEnv } from "@/lib/public-env";
@@ -25,6 +26,7 @@ const HEADINGS = [0, 45, 90, 135, 180, 225, 270, 315];
 const PlaceMapLazy = dynamic(() => import("./PlaceMap").then((m) => m.PlaceMap), { ssr: false });
 
 export function LocationPicker({ taskId, initialQuery, initialLabel, orientation, onConfirmed, onCancel }: Props) {
+  const paidApi = usePaidRequest();
   const { t } = useI18n();
   const mapAvailable = Boolean(publicEnv.googleMapsBrowserKey);
 
@@ -80,7 +82,7 @@ export function LocationPicker({ taskId, initialQuery, initialLabel, orientation
     setSaving(true);
     setError(null);
     try {
-      await api(`/api/tasks/${taskId}/location`, {
+      await paidApi(`/api/tasks/${taskId}/location`, {
         method: "PUT",
         json: {
           label: label.trim(),

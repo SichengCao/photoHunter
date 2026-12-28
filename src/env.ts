@@ -18,6 +18,7 @@ const ServerEnv = z.object({
   ),
   OPENAI_API_KEY: optional,
   ANTHROPIC_API_KEY: optional,
+  SUPABASE_SECRET_KEY: optional,
   GOOGLE_MAPS_SERVER_KEY: optional,
   NEXT_PUBLIC_GOOGLE_MAPS_BROWSER_KEY: optional,
   NEXT_PUBLIC_GOOGLE_MAP_ID: optional,

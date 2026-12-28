@@ -17,8 +17,16 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      # Unit tests and RLS tests run offline; the live Claude test is not part of CI.
+      # No cloud credentials or paid AI calls in CI.
       - run: npm test
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run test:browser:offline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-regression
+          path: eval/browser/offline/
+          if-no-files-found: ignore

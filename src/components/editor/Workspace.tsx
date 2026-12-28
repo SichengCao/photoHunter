@@ -2,6 +2,7 @@
 import { useEffect, useEffectEvent, useMemo, useState, type ReactNode } from "react";
 import { api, ApiClientError, errorMessage } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
+import { publishBlockers, locationForSpec, shootingDirection } from "@/modules/task/direction";
 import { previewOrientation } from "@/modules/storyboard/geo";
 import {
   acceptProposalRequest,
@@ -39,7 +40,7 @@ function savedMode(): Mode {
 interface Props {
   detail: TaskDetail & { spec: TaskSpec };
   /** The location picker or summary, rendered between the requirements and the plan. */
-  location: ReactNode;
+  location: (spec: TaskSpec) => ReactNode;
   onReload: () => void | Promise<void>;
 }
 
@@ -51,6 +52,7 @@ interface Props {
 export function Workspace({ detail, location, onReload }: Props) {
   const { t } = useI18n();
   const { task } = detail;
+  const readOnly = task.status === "archived";
   const [draft, setDraft] = useState<DraftState>(() => initDraft(task.currentSpecVersion ?? 1, detail.spec));
   const [mode, setModeState] = useState<Mode>(savedMode);
   const [sel, setSel] = useState<string | null>(detail.spec.shots[0]?.id ?? null);
@@ -61,6 +63,9 @@ export function Workspace({ detail, location, onReload }: Props) {
   const spec = draft.present;
   const issues = useMemo(() => validateSpec(spec, { base: draft.base.spec }), [spec, draft.base.spec]);
   const dirty = isDirty(draft);
+  const draftLocation = locationForSpec(detail.location, spec);
+  const direction = draftLocation ? shootingDirection(draftLocation, draftLocation.googleCache) : null;
+  const blockers = publishBlockers(task, spec, detail.location, detail.planLocationRevision);
   const orientation = previewOrientation(spec.deliverable.orientation);
   const index = Math.max(
     0,
@@ -69,6 +74,7 @@ export function Workspace({ detail, location, onReload }: Props) {
   const shot = spec.shots[index] ?? null;
 
   function act(a: DraftAction) {
+    if (readOnly || saving) return;
     try {
       const next = draftReducer(draft, a);
       // Select a shot the action just created (add, duplicate) so the buyer sees it.
@@ -114,6 +120,7 @@ export function Workspace({ detail, location, onReload }: Props) {
   }
 
   async function save(req: SaveRequest) {
+    if (readOnly || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -133,7 +140,7 @@ export function Workspace({ detail, location, onReload }: Props) {
     shot,
     index,
     orientation,
-    direction: detail.direction,
+    direction,
     issues,
     onSelect: setSel,
     onEdit: edit,
@@ -141,7 +148,10 @@ export function Workspace({ detail, location, onReload }: Props) {
   };
 
   return (
-    <>
+    <fieldset
+      disabled={readOnly || saving}
+      style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: "contents" }}
+    >
       <EditBar
         draft={draft}
         issues={issues}
@@ -157,13 +167,16 @@ export function Workspace({ detail, location, onReload }: Props) {
 
       <SpecSummary spec={spec} onEdit={draft.proposal ? undefined : edit} />
 
-      {location}
+      <fieldset disabled={dirty} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        {dirty && <p className="faint">{t("ed.locationDirty")}</p>}
+        {location(spec)}
+      </fieldset>
 
       <PlanSection
         task={task}
         spec={spec}
         hasLocation={Boolean(detail.location)}
-        direction={detail.direction}
+        direction={direction}
         dirty={dirty}
         onPlanned={onReload}
       >
@@ -198,7 +211,20 @@ export function Workspace({ detail, location, onReload }: Props) {
         )}
       </PlanSection>
 
+      {blockers.length > 0 && (
+        <section className="card" data-testid="publish-checks">
+          <h2>{t("ready.title")}</h2>
+          <ul>
+            {blockers.map((b) => (
+              <li key={b} data-blocker={b}>
+                {t(`ready.${b}`)}
+              </li>
+            ))}
+          </ul>
+          <p className="faint">{t("ready.draftOk")}</p>
+        </section>
+      )}
       <VersionHistory taskId={task.id} currentVersion={draft.base.version} dirty={dirty} onRestored={onReload} />
-    </>
+    </fieldset>
   );
 }

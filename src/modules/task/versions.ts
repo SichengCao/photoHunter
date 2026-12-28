@@ -22,7 +22,7 @@ export const RestoreInput = z.object({
 });
 
 /** Sources a client may save. ai_interpret is written only when a task is created. */
-const CLIENT_SOURCES = ["user_edit", "ai_shot", "ai_plan"] as const;
+const CLIENT_SOURCES = ["user_edit"] as const; // AI provenance must be issued by the server.
 
 async function loadTask(deps: TaskDeps, taskId: string): Promise<TaskRow> {
   const task = await deps.repo.getTask(taskId);
@@ -85,8 +85,7 @@ export async function saveRevision(deps: TaskDeps, taskId: string, raw: unknown)
     });
   }
 
-  const loc = await deps.repo.getLocation(taskId);
-  const status = spec.shots.length > 0 && loc ? "planned" : task.status;
+  const baseRow = await deps.repo.getSpecVersion(taskId, input.baseVersion);
   const version = await deps.repo.addSpecRevision({
     taskId,
     baseVersion: input.baseVersion,
@@ -94,7 +93,7 @@ export async function saveRevision(deps: TaskDeps, taskId: string, raw: unknown)
     schemaVersion: SPEC_SCHEMA_VERSION,
     spec,
     revision: rev,
-    status,
+    locationRevision: baseRow?.locationRevision ?? null,
   });
   return { version, spec, issues };
 }
@@ -107,6 +106,7 @@ export async function restoreVersion(
 ): Promise<{ version: number; spec: TaskSpec }> {
   const input = parseInput(RestoreInput, raw);
   const task = await loadTask(deps, taskId);
+  if (task.status === "archived") throw new AppError("conflict", "This task is archived.");
   if (task.currentSpecVersion !== input.baseVersion) {
     throw new AppError(
       "conflict",
@@ -123,7 +123,6 @@ export async function restoreVersion(
   const spec = normalizeSpec(row.spec);
   if (!spec) throw new AppError("conflict", `Stored version ${input.version} matches no known schema.`);
 
-  const loc = await deps.repo.getLocation(taskId);
   const version = await deps.repo.addSpecRevision({
     taskId,
     baseVersion: input.baseVersion,
@@ -141,7 +140,7 @@ export async function restoreVersion(
       acknowledgedWarnings: [],
       restoredFrom: input.version,
     } satisfies Revision,
-    status: spec.shots.length > 0 && loc ? "planned" : task.status,
+    locationRevision: row.locationRevision,
   });
   return { version, spec };
 }
